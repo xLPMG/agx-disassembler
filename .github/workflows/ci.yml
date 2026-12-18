@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Offline tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Byte-compile sources
+        run: python -m compileall -q src scripts probes tests examples
+
+      # GPU integration tests skip automatically because build/archive is not built here.
+      - name: Run unit tests
+        run: ./scripts/check.sh -v
+
+  native-tool:
+    name: Build native archive compiler (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Compile only: hosted runners have no usable Metal GPU, so build/archive is not executed.
+      - name: Compile tools/archive.mm
+        run: |
+          mkdir -p build
+          /usr/bin/clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc \
+            -framework Foundation -framework Metal \
+            tools/archive.mm -o build/archive
