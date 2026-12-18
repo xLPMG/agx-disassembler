@@ -309,11 +309,6 @@ def _transfer_block(
                     slots_by_prod[edge.def_offset] = []
                 slots_by_prod[edge.def_offset].append(edge.half_slot)
 
-            if inst.mnemonic == "atomic_read":
-                for prod_off, entry in state.items():
-                    if entry.domain == "atomic" and prod_off not in slots_by_prod:
-                        slots_by_prod[prod_off] = []
-
             for prod_off in sorted(slots_by_prod):
                 if prod_off not in state or prod_off not in inst_by_offset:
                     continue

@@ -284,8 +284,8 @@ class G15sIsaTests(unittest.TestCase):
             "2f00560c030492400200"          # sfu floor r6, r1
             "470456020300042c1a00"          # simd_shuffle r1, r0
             "bf11540403081403"              # simd_reduce r2, r2
-            "6711540000800100004200002000"  # device_atomic val=r0, base=u0:u1
-            "2c8019a500200000"              # atomic_read r2
+            "6711540000800100004200002000"  # device_atomic r64, val=r0, base=u0:u1
+            "2c8019a500200000"              # mov r2, r64 (atomic result read-back)
             "67035602040200001c00004c"      # threadgroup_atomic val=r1, base=u2, idx=r0h
             "17175404030c00482202"          # alu_17_ext r2l, src0=r3l
             "ef0056260402d7420060"          # local_store reg=r19..r22, idx=r2, slot=0x0
@@ -313,7 +313,9 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(res.instructions[6].writes, (reg_r(2),))
         self.assertEqual(res.instructions[7].mnemonic, "device_atomic")
         self.assertEqual(res.instructions[7].reads, (reg_r(0), reg_u(0, width=64)))
-        self.assertEqual(res.instructions[8].mnemonic, "atomic_read")
+        self.assertEqual(res.instructions[7].writes, (reg_r(64),))
+        self.assertEqual(res.instructions[8].mnemonic, "mov")
+        self.assertEqual(res.instructions[8].reads, (reg_r(64),))
         self.assertEqual(res.instructions[8].writes, (reg_r(2),))
         self.assertEqual(res.instructions[9].mnemonic, "threadgroup_atomic")
         self.assertEqual(
@@ -404,8 +406,8 @@ class G15sIsaTests(unittest.TestCase):
             "cc88a200080cd202"  # mov_imm32 r44, 0x5a5a08 (mov_imm32_hi)
             "0b00c000"  # mov r48, 0x0 (mov_zero_hi)
             "fca04a0000000000"  # mov_imm32 r31, 0x20 with bit-19 flag (mm128x64_sg4_f16)
-            "e4a455a200000010"  # get_sr r30l, tgit.x, 8B long form (mm128x64_sg4_f16)
-            "54ba4004"  # get_sr r21l, sr0xba, 4B form (mm128x64_sg4_f32)
+            "e4a455a200000010"  # mov r30l, r82l, 8B 16-bit GPR source form (mm128x64_sg4_f16)
+            "54ba4004"  # mov r21l, r93l, 4B 16-bit GPR source form (mm128x64_sg4_f32)
             "0a292aa08702"  # icmp, byte 2 0x2a -> 6B (mm128x64_sg4_f32)
             "0a1c2b81060080020000"  # icmp, byte 2 0x2b -> 10B (mm128x64_sg4_f32)
             "0ff55721"  # if_icmp with bit 16 (mm128x64_sg4_f32)
@@ -426,8 +428,8 @@ class G15sIsaTests(unittest.TestCase):
                 ("mov_imm32", 8),
                 ("mov", 4),
                 ("mov_imm32", 8),
-                ("get_sr", 8),
-                ("get_sr", 4),
+                ("mov", 8),
+                ("mov", 4),
                 ("icmp", 6),
                 ("icmp", 10),
                 ("if_icmp", 4),
@@ -446,11 +448,65 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[2].operands, "r48, 0x0")
         self.assertEqual(insts[2].writes, (reg_r(48),))
         self.assertEqual(insts[3].operands, "r31, 0x20, b19")
-        self.assertEqual(insts[4].operands, "r30l, tgit.x")
+        self.assertEqual(insts[4].operands, "r30l, r82l")
+        self.assertEqual(insts[5].operands, "r21l, r93l")
         self.assertEqual(insts[10].operands, "mask=0xf0")
         self.assertEqual(insts[11].operands, "r6, r7, 0x5")
         self.assertEqual(insts[12].operands, "r4l, 0x1, b18")
         self.assertIsNone(insts[13].branch_target)
+
+    def test_gpr_mov_reads_r64_plus_sources(self) -> None:
+        stream = (
+            "4c8e090100400010"  # mov r4, r71 (mm128x64_sg4_f16: copies mma result r71..r72 into the next mma's c)
+            "5c90090100000010"  # mov r5, r72
+            "5ca2090102000000"  # mov r5, r81 (high_regs mov_gpr_hi: post-loop accumulator copy)
+            "bcc8498502000010"  # mov r27, r100 (bit 22 = r16+ dst, byte 3 = 0x85)
+            "0c8010a5"  # mov r0, r64 (4B form)
+            "1ca01006"  # get_sr r1, tid.x: byte 3 & 7 == 6 stays a special-register read
+            "0e000000"  # stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual(
+            [(inst.mnemonic, len(inst.raw)) for inst in insts],
+            [("mov", 8), ("mov", 8), ("mov", 8), ("mov", 8), ("mov", 4), ("get_sr", 4), ("stop", 4)],
+        )
+        expected = [(4, 71), (5, 72), (5, 81), (27, 100), (0, 64)]
+        for index in range(len(expected)):
+            dst_index, src_index = expected[index]
+            self.assertEqual(insts[index].writes, (reg_r(dst_index),))
+            self.assertEqual(insts[index].reads, (reg_r(src_index),))
+            self.assertEqual(insts[index].operands, f"r{dst_index}, r{src_index}")
+        self.assertEqual(insts[5].reads, (reg_sr(0xA0, name="tid.x", width=32),))
+
+    def test_removed_get_sr_shapes_and_odd_mov_sources_stay_undecoded(self) -> None:
+        for hex_str in (
+            "0c800000",  # byte 3 & 7 == 0: neither get_sr nor a GPR mov selector
+            "0ca00806",  # get_sr selector with byte-2 bit 19 instead of bit 20
+            "0c8110a5",  # 32-bit mov with an odd source half index (never observed)
+        ):
+            self.assertIsNone(G15S_ISA.match(bytes.fromhex(hex_str), 0), hex_str)
+
+    def test_device_atomic_return_register_tracks_byte3(self) -> None:
+        # probes.atomics atomic_ret_hp96 / atomic_ret_hp100: rN is zeroed before the atomic and the
+        # fetched old value is read back from r(N+64).
+        stream = (
+            "6711541000802f00004204002000"  # device_atomic r80, val=r16, base=u0:u1
+            "3ca0090100200000"              # mov r3, r80
+            "6711546500000100004200002000"  # device_atomic r101, val=r37, base=u0:u1
+            "3cca19a502200000"              # mov r3, r101
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual(insts[0].reads, (reg_r(16), reg_u(0, width=64)))
+        self.assertEqual(insts[0].writes, (reg_r(80),))
+        self.assertEqual(insts[1].reads, (reg_r(80),))
+        self.assertEqual(insts[2].reads[0], reg_r(37))
+        self.assertEqual(insts[2].writes, (reg_r(101),))
+        self.assertEqual(insts[3].reads, (reg_r(101),))
 
     def test_fimm_and_extra_special_registers(self) -> None:
         stream = (

@@ -76,6 +76,25 @@ class ScoreboardTests(unittest.TestCase):
         self.assertTrue(dep.has_explicit_wait)
         self.assertEqual(dep.severity, "low")
 
+    def test_atomic_results_link_through_return_register_moves(self) -> None:
+        # probes.atomics atomic_idx_reg (byte 2 = 0x09) and atomic_ret_hp96 (byte 3 = 0x10 -> r80).
+        stream = (
+            "6711540000800100004200002000"  # 0x00: device_atomic r64, val=r0, base=u0:u1
+            "0c8009a700200000"              # 0x0e: mov r0, r64
+            "6711541000802f00004204002000"  # 0x16: device_atomic r80, val=r16, base=u0:u1
+            "3ca0090100200000"              # 0x24: mov r3, r80
+            "0e000000"
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        pairs = []
+        for dep in sb.dependencies:
+            pairs.append((dep.producer_offset, dep.consumer_offset, dep.registers, dep.has_explicit_wait))
+        # The mov's wait encoding is not isolated, so the read-back is not reported as an explicit wait.
+        self.assertEqual(
+            pairs,
+            [(0x00, 0x0E, ("r64l", "r64h"), False), (0x16, 0x24, ("r80l", "r80h"), False)],
+        )
+
     def test_multiple_in_flight_loads_and_barrier_drain(self) -> None:
         stream = (
             "1ca01006"                      # get_sr r1, tid.x

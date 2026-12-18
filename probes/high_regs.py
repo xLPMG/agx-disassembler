@@ -3,6 +3,9 @@
 Each probe keeps ``N`` loaded values live so the compiler must place special-register reads,
 32-bit immediates, and zero moves into r32+; ``*_lo`` variants use few registers as the
 differential baseline. Consumers (``iadd``/``device_store``) independently name the register.
+``mov_gpr_hi`` raises the pressure of ``mov_zero_hi`` until loop accumulators land in r64+, which
+the compiler copies back into r0..r63 (``mov`` with an 8-bit source half index) before the
+7-bit-source ``imad`` chain consumes them.
 """
 
 from typing import Dict, Tuple
@@ -46,4 +49,5 @@ PROBES: Dict[str, Tuple[str, str]] = {
     "mov_imm32_hi": ("probe", _pressure_probe(48, _IMM_TAIL.replace("COUNT", "48"))),
     "mov_zero_lo": ("probe", _pressure_probe(8, _ZERO_TAIL.replace("COUNT", "8"))),
     "mov_zero_hi": ("probe", _pressure_probe(48, _ZERO_TAIL.replace("COUNT", "48"))),
+    "mov_gpr_hi": ("probe", _pressure_probe(80, _ZERO_TAIL.replace("COUNT", "80"))),
 }

@@ -1,4 +1,9 @@
-"""Differential probes for device and threadgroup atomic operations."""
+"""Differential probes for device and threadgroup atomic operations.
+
+The ``atomic_ret_hp*`` probes keep ``N`` loaded values live across device atomics so the compiler
+moves the atomic's register operand (byte 3) off r0; the fetched old value is then read back from
+a different r64+ register, which isolates the return-register encoding.
+"""
 
 from typing import Dict, Tuple
 
@@ -6,6 +11,32 @@ _HEADER = """#include <metal_stdlib>
 using namespace metal;
 
 """
+
+
+def _atomic_pressure_probe(count: int, atomics: int) -> str:
+    fetches = []
+    uses = []
+    for index in range(atomics):
+        fetches.append(
+            f"    uint a{index} = atomic_fetch_add_explicit(&acc[{index}], v[{index}], memory_order_relaxed);"
+        )
+        uses.append(f"a{index} * {index + 3}u")
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  device const uint* in [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint v[{count}];
+    for (int i = 0; i < {count}; i++) v[i] = in[tid * {count} + i];
+{chr(10).join(fetches)}
+    uint s = {" + ".join(uses)};
+    for (int i = 0; i < {count}; i++) s += v[i] * (0x1001u + i * 0x111u);
+    out[tid] = s;
+}}
+"""
+    )
+
 
 PROBES: Dict[str, Tuple[str, str]] = {
     "dev_atomic_u32": (
@@ -98,4 +129,7 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "atomic_ret_hp92": ("probe", _atomic_pressure_probe(92, 3)),
+    "atomic_ret_hp96": ("probe", _atomic_pressure_probe(96, 1)),
+    "atomic_ret_hp100": ("probe", _atomic_pressure_probe(100, 1)),
 }
