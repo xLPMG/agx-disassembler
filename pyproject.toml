@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agx-disassembler"
+version = "0.1.0"
+description = "Disassembler for compiled Apple Silicon GPU (AGX3) compute and matrix kernels, targeting M3 and M4."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+agx-disasm = "agx_disasm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

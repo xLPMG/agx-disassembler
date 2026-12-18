@@ -1,0 +1,31 @@
+; preamble=_agc.main.constant_program bytes=64 active=14 padding=50 coverage=100.0%
+0000  03000700020000006000              bitop         lut0xc r0l, r0l, r0l
+000a  0e000000                          stop
+; ... 50 bytes nop (0x0600) padding ...
+
+; source=examples/01_add_const/kernel.metal.archive arch=applegpu_g15s coverage=100.0%
+; CFG blocks=1 loops=0
+
+block_0x0040 (0x0040..0x006a, preds=[-], succs=[-]):
+  0040  1ca01006                          get_sr        r1, tid.x
+  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1
+  0052  09b1140180c0                      f32_alu       fadd32.imm r0, fimm(0x58), r0
+  0058  e700540001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1
+  0066  0e000000                          stop
+
+DATAFLOW SUMMARY:
+  peak_half_regs=4 peak_regs=2 max_gpr=r1 def_use_edges=8
+  uniforms_read=u0, u1, u2, u3
+  special_regs_read=tid.x
+
+BLOCK LIVENESS:
+  BB_0x0040: peak_half=4 peak_regs=2 | live_in=[none] | live_out=[none]
+
+SCOREBOARD / STALL SUMMARY:
+  async_producers=1 wait_points=1 barriers=0 max_in_flight=1 high_stalls=1
+
+BLOCK STALLS:
+  BB_0x0040: async=1 waits=1 barriers=0 max_in_flight=1 min_dist=0 avg_dist=0.0 high_stalls=1
+
+ASYNC DEPENDENCIES:
+  0x0044(device_load:device) -> 0x0052(f32_alu) [r0l,r0h] dist=0 alu=0 wait=0x0052 (severity=high)

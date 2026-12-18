@@ -1,0 +1,293 @@
+"""Unit and integration tests for dataflow, liveness, register pressure, DOT, and JSON."""
+
+import json
+from pathlib import Path
+import sys
+from typing import Optional, Tuple
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from agx_disasm.cfg import build_cfg
+from agx_disasm.dataflow import (
+    DefUseEdge,
+    analyze_dataflow,
+    format_cfg_dot,
+    format_dataflow,
+    to_json_dict,
+)
+from agx_disasm.decoder import DecodeResult, Instruction, decode
+from agx_disasm.isa.base import Register, reg_r, reg_sr, reg_u
+from agx_disasm.macho import KernelBinary
+from compile_cache import ARCHIVE_BIN, compile_msl
+from probes.control_flow import PROBES as CF_PROBES
+from probes.mma import PROBES as MMA_PROBES
+
+
+def _inst(
+    offset: int,
+    mnemonic: str,
+    kind: str,
+    reads: Tuple[Register, ...] = (),
+    writes: Tuple[Register, ...] = (),
+    target: Optional[int] = None,
+    note: str = "",
+) -> Instruction:
+    return Instruction(
+        offset=offset,
+        raw=b"\x00\x00\x00\x00",
+        mnemonic=mnemonic,
+        operands="",
+        kind=kind,
+        branch_target=target,
+        is_unknown=False,
+        note=note,
+        reads=reads,
+        writes=writes,
+    )
+
+
+class DataflowTests(unittest.TestCase):
+    def test_straight_line_def_use_liveness_and_specials(self) -> None:
+        # 0x00: r0 = get_sr(tid.x)
+        # 0x04: r1 = u0..u1 (64-bit uniform)
+        # 0x08: r2 = r0 + r1   (r1 dies at 0x08; r0 and r2 live after -> 4 half-regs)
+        # 0x0c: r0 = r2 + r0
+        # 0x10: stop
+        insts = (
+            _inst(0x00, "get_sr", "other", reads=(reg_sr(0x50, "tid.x"),), writes=(reg_r(0),)),
+            _inst(0x04, "mov", "alu", reads=(reg_u(0, width=64),), writes=(reg_r(1),)),
+            _inst(0x08, "iadd", "alu", reads=(reg_r(0), reg_r(1)), writes=(reg_r(2),)),
+            _inst(0x0C, "iadd", "alu", reads=(reg_r(2), reg_r(0)), writes=(reg_r(0),)),
+            _inst(0x10, "stop", "stop"),
+        )
+        res = DecodeResult("applegpu_g15s", 0x00, insts, 20, 20, 0, ())
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+
+        self.assertEqual(df.max_gpr_index, 2)
+        self.assertEqual(df.uniform_regs_read, (0, 1))
+        self.assertEqual(df.sr_names_read, ("tid.x",))
+        self.assertEqual(df.peak_half_regs, 4)
+        self.assertEqual(df.peak_regs, 2)
+
+        bl = df.blocks[0x00]
+        self.assertEqual(bl.live_in, ())
+        self.assertEqual(bl.live_out, ())
+        self.assertEqual(bl.def_slots, (0, 1, 2, 3, 4, 5))
+
+        self.assertEqual(
+            df.uses_of(0x00),
+            (
+                DefUseEdge(def_offset=0x00, use_offset=0x08, half_slot=0),
+                DefUseEdge(def_offset=0x00, use_offset=0x08, half_slot=1),
+                DefUseEdge(def_offset=0x00, use_offset=0x0C, half_slot=0),
+                DefUseEdge(def_offset=0x00, use_offset=0x0C, half_slot=1),
+            ),
+        )
+        self.assertEqual(
+            df.defs_for(0x0C),
+            (
+                DefUseEdge(def_offset=0x00, use_offset=0x0C, half_slot=0),
+                DefUseEdge(def_offset=0x00, use_offset=0x0C, half_slot=1),
+                DefUseEdge(def_offset=0x08, use_offset=0x0C, half_slot=4),
+                DefUseEdge(def_offset=0x08, use_offset=0x0C, half_slot=5),
+            ),
+        )
+
+    def test_half_register_aliasing_and_partial_kill(self) -> None:
+        # 0x00: write r0 (slots 0, 1)
+        # 0x04: write r0h (kills slot 1 only, preserves slot 0 from 0x00)
+        # 0x08: read r0 (consumes slot 0 from 0x00, slot 1 from 0x04)
+        # 0x0c: write r0l (kills slot 0 only, preserves slot 1 from 0x04)
+        # 0x10: read r0 (consumes slot 0 from 0x0c, slot 1 from 0x04)
+        insts = (
+            _inst(0x00, "mov_imm", "alu", writes=(reg_r(0),)),
+            _inst(0x04, "f16_add", "alu", writes=(reg_r(0, width=16, half="h"),)),
+            _inst(0x08, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x0C, "f16_add", "alu", writes=(reg_r(0, width=16, half="l"),)),
+            _inst(0x10, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x14, "stop", "stop"),
+        )
+        res = DecodeResult("applegpu_g15s", 0x00, insts, 24, 24, 0, ())
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+
+        self.assertEqual(
+            df.defs_for(0x08),
+            (
+                DefUseEdge(def_offset=0x00, use_offset=0x08, half_slot=0),
+                DefUseEdge(def_offset=0x04, use_offset=0x08, half_slot=1),
+            ),
+        )
+        self.assertEqual(
+            df.defs_for(0x10),
+            (
+                DefUseEdge(def_offset=0x04, use_offset=0x10, half_slot=1),
+                DefUseEdge(def_offset=0x0C, use_offset=0x10, half_slot=0),
+            ),
+        )
+        self.assertEqual(df.peak_half_regs, 2)
+        self.assertEqual(df.peak_regs, 1)
+
+    def test_diamond_branch_multiple_reaching_defs(self) -> None:
+        # 0x00: write r1; if_cmp r1 -> 0x0c
+        # 0x08: write r0; b -> 0x10
+        # 0x0c: write r0
+        # 0x10: read r0; stop
+        insts = (
+            _inst(0x00, "mov_imm", "alu", writes=(reg_r(1),)),
+            _inst(0x04, "if_icmp", "branch", reads=(reg_r(1),), target=0x0C),
+            _inst(0x08, "mov_imm", "alu", writes=(reg_r(0),)),
+            _inst(0x0A, "jmp", "branch", target=0x10, note="unconditional"),
+            _inst(0x0C, "mov_imm", "alu", writes=(reg_r(0),)),
+            _inst(0x10, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x14, "stop", "stop"),
+        )
+        raw_insts = []
+        for idx, inst in enumerate(insts):
+            size = 2 if inst.offset == 0x0A or inst.offset == 0x08 else 4
+            raw_insts.append(
+                Instruction(
+                    offset=inst.offset,
+                    raw=b"\x00" * size,
+                    mnemonic=inst.mnemonic,
+                    operands=inst.operands,
+                    kind=inst.kind,
+                    branch_target=inst.branch_target,
+                    is_unknown=False,
+                    note=inst.note,
+                    reads=inst.reads,
+                    writes=inst.writes,
+                )
+            )
+        res = DecodeResult("applegpu_g15s", 0x00, tuple(raw_insts), 24, 24, 0, ())
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+
+        self.assertEqual(
+            df.defs_for(0x10),
+            (
+                DefUseEdge(def_offset=0x08, use_offset=0x10, half_slot=0),
+                DefUseEdge(def_offset=0x08, use_offset=0x10, half_slot=1),
+                DefUseEdge(def_offset=0x0C, use_offset=0x10, half_slot=0),
+                DefUseEdge(def_offset=0x0C, use_offset=0x10, half_slot=1),
+            ),
+        )
+        self.assertEqual(df.blocks[0x10].live_in, (0, 1))
+        self.assertEqual(df.blocks[0x08].live_out, (0, 1))
+        self.assertEqual(df.blocks[0x0C].live_out, (0, 1))
+
+    def test_loop_summary_formatters_and_json_round_trip(self) -> None:
+        # Preheader BB_0x00 -> Header BB_0x04 -> Back-edge BB_0x08 -> BB_0x04, Exit BB_0x0c
+        insts = (
+            _inst(0x00, "mov_imm", "alu", writes=(reg_r(0),)),
+            _inst(0x04, "if_icmp", "branch", reads=(reg_r(0), reg_u(2)), target=0x0C),
+            _inst(0x08, "iadd", "alu", reads=(reg_r(0), reg_u(4)), writes=(reg_r(0),)),
+            _inst(0x0A, "jmp", "branch", target=0x04, note="unconditional"),
+            _inst(0x0C, "stop", "stop"),
+        )
+        sized = (
+            Instruction(0x00, b"\x00" * 4, "mov_imm", "", "alu", None, False, "", writes=(reg_r(0),)),
+            Instruction(0x04, b"\x00" * 4, "if_icmp", "", "branch", 0x0C, False, "", reads=(reg_r(0), reg_u(2))),
+            Instruction(0x08, b"\x00" * 2, "iadd", "", "alu", None, False, "", reads=(reg_r(0), reg_u(4)), writes=(reg_r(0),)),
+            Instruction(0x0A, b"\x00" * 2, "jmp", "", "branch", 0x04, False, "unconditional"),
+            Instruction(0x0C, b"\x00" * 4, "stop", "", "stop", None, False, ""),
+        )
+        res = DecodeResult("applegpu_g15s", 0x00, sized, 16, 16, 0, ())
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+
+        self.assertEqual(len(df.loop_summaries), 1)
+        loop_sum = df.loop_summaries[0]
+        self.assertEqual(loop_sum.header, 0x04)
+        self.assertEqual(loop_sum.blocks, (0x04, 0x08))
+        self.assertEqual(loop_sum.back_edges, (0x08,))
+        self.assertEqual(loop_sum.instruction_count, 3)
+        self.assertEqual(loop_sum.total_bytes, 8)
+        self.assertEqual(loop_sum.kind_counts, {"alu": 1, "branch": 2})
+        self.assertEqual(loop_sum.mnemonic_counts, {"iadd": 1, "if_icmp": 1, "jmp": 1})
+        self.assertEqual(loop_sum.peak_half_regs, 2)
+        self.assertEqual(loop_sum.peak_regs, 1)
+        self.assertEqual(loop_sum.live_in_half_regs, 2)
+        self.assertEqual(loop_sum.uniform_regs_read, (2, 4))
+
+        # Both preheader def (0x00) and loop-body update (0x08) reach header read (0x04)
+        self.assertEqual(
+            df.defs_for(0x04),
+            (
+                DefUseEdge(def_offset=0x00, use_offset=0x04, half_slot=0),
+                DefUseEdge(def_offset=0x00, use_offset=0x04, half_slot=1),
+                DefUseEdge(def_offset=0x08, use_offset=0x04, half_slot=0),
+                DefUseEdge(def_offset=0x08, use_offset=0x04, half_slot=1),
+            ),
+        )
+
+        text = format_dataflow(cfg, df)
+        self.assertIn("DATAFLOW SUMMARY:", text)
+        self.assertIn("LOOP SUMMARIES:", text)
+        self.assertIn("uniforms_read=u2, u4", text)
+
+        dot_plain = format_cfg_dot(cfg)
+        self.assertIn("digraph cfg {", dot_plain)
+        self.assertIn("subgraph cluster_loop_0x0004 {", dot_plain)
+        self.assertIn('bb_0x0008 -> bb_0x0004 [color="red", style="bold"];', dot_plain)
+
+        dot_df = format_cfg_dot(cfg, df=df)
+        self.assertIn("peak_half=", dot_df)
+        self.assertIn("Loop 0x0004 (3 insts, peak_regs=1)", dot_df)
+
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=b"\x00" * 16,
+            main_offset=0x00,
+            symbols={"_agc.main": 0x00},
+            sha256="deadbeef",
+            source_path="synthetic.archive",
+        )
+        payload = json.loads(json.dumps(to_json_dict(binary, res, cfg, df)))
+        self.assertEqual(payload["binary"]["arch"], "applegpu_g15s")
+        self.assertEqual(payload["decode"]["unknown_bytes"], 0)
+        self.assertEqual(payload["dataflow"]["peak_regs"], 1)
+        self.assertEqual(len(payload["dataflow"]["loop_summaries"]), 1)
+        self.assertEqual(payload["dataflow"]["loop_summaries"][0]["total_bytes"], 8)
+
+    @unittest.skipUnless(
+        ARCHIVE_BIN.is_file(),
+        "Native archive compiler not built (run ./scripts/build_tools.sh)",
+    )
+    def test_compiled_loop_and_mma_probes_dataflow(self) -> None:
+        for probe_table, name, expect_mma, expect_loop in (
+            (CF_PROBES, "loop_dynamic_short", False, True),
+            (MMA_PROBES, "sg_mma_f16_f32_acc", True, False),
+            (MMA_PROBES, "mpp_matmul_f16_f32", True, True),
+        ):
+            entry, source = probe_table[name]
+            binary = compile_msl(source, entry=entry, msl="4.0", name=name)
+            res = decode(binary)
+            self.assertEqual(res.unknown_bytes, 0, f"{name} had unknown bytes")
+            self.assertEqual(res.invalid_branch_targets, (), f"{name} had invalid branches")
+            cfg = build_cfg(res)
+            df = analyze_dataflow(cfg)
+
+            self.assertGreater(len(df.def_use_edges), 0, f"{name} should have def-use edges")
+            self.assertGreater(df.peak_regs, 0, f"{name} should report peak_regs > 0")
+            if expect_loop:
+                self.assertGreater(len(df.loop_summaries), 0, f"{name} should have loop summaries")
+            if expect_mma:
+                self.assertTrue(
+                    any(inst.kind == "mma" for inst in res.instructions),
+                    f"{name} expected decoded mma instructions",
+                )
+            if expect_mma and expect_loop:
+                has_mma_in_loop = any("mma" in lp.kind_counts for lp in df.loop_summaries)
+                self.assertTrue(has_mma_in_loop, f"{name} expected mma instructions inside a loop")
+            payload = json.loads(json.dumps(to_json_dict(binary, res, cfg, df)))
+            self.assertEqual(payload["decode"]["coverage_pct"], 100.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

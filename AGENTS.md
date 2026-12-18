@@ -1,0 +1,71 @@
+# AGENTS.md
+
+Instructions for AI coding agents working in `agx-disassembler`.
+
+## Repository layout
+
+- `src/agx_disasm/macho.py`: `MTLBinaryArchive`, `.metallib` (`MTLB`), fat slice, and nested 64-bit Mach-O (`__compute`/`__text`, `LC_SYMTAB`, metadata sections) extraction.
+- `src/agx_disasm/flatbuffers.py`: Minimal stdlib read-only FlatBuffers table/vtable reader with strict bounds checks.
+- `src/agx_disasm/metadata.py`: Pipeline metadata (`__GPU_METADATA`, `__GPU_LD_MD`, `__GPU_STATS_MD`, `__reflection`, `__descriptor`) and `_agc.main.constant_program` preamble decoding.
+- `src/agx_disasm/isa/{base,g15s,g16s}.py`: `OpcodeSpec`/`IsaProfile` model, `applegpu_g15s` rules, and `applegpu_g16s` profile layered via `derive_profile(...)`.
+- `src/agx_disasm/decoder.py`: Linear instruction decode, unknown-span coalescing, and branch-target boundary validation.
+- `src/agx_disasm/cfg.py`: Basic blocks, dominators, and natural loop detection.
+- `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
+- `src/agx_disasm/scoreboard.py`: Async producer/wait tracking, barrier drains, and static stall summaries.
+- `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`).
+- `tools/archive.mm`: Native Metal compiler wrapper producing `MTLBinaryArchive` files.
+- `probes/`: Differential probe families exporting `PROBES: Dict[str, Tuple[str, str]]`.
+- `scripts/`: Setup, test, probe inspection, bit-diff, cross-arch diff, and coverage scripts.
+- `examples/`: Sample `.metal` inputs, outputs, and Python/shell usage scripts.
+- `tests/`: `unittest` suite (offline unit tests + GPU-dependent integration checks).
+
+## Scope and rules
+
+- **Compute and MPP only:** Scope strictly to Apple GPU (AGX3) compute and matrix/MPP instructions. Do not build a general-purpose MSL decompiler, and ignore graphics/raster/texture/raytracing opcodes unless encountered in a target compute kernel.
+- **Compile-only probing:** Compile `.metal` probes to `MTLBinaryArchive` and extract bytes. Never patch raw machine code back into a binary archive or execute patched kernels on the GPU without explicit user approval.
+- **Empirical ground truth:** Prior art (`dougallj/applegpu`, Mesa Asahi `src/asahi`, `go-macos/metallib`) may be used for structural priors and naming, but every opcode, length rule, operand bitfield, metadata offset, and sync bit added to `src/agx_disasm/` must be verified by a reproducible differential probe in `probes/` and documented in `provenance`. Keep unverified bits explicit.
+- **ISA rule ordering:** Matching in `src/agx_disasm/isa/g15s.py` is **first-match-wins** — narrower masks must precede broader ones (e.g., `mov_imm32` before `mov_imm8`, `stop`/`get_sr` before `f16_alu`). Layer additional architectures via `derive_profile(...)`.
+- **Zero third-party Python dependencies:** Pure Python stdlib (`>=3.10`) only. Raise `ValueError` with named context on malformed inputs or Mach-O/FlatBuffers/ISA bounds errors.
+- **Keep binaries and local paths out of git:** Never commit `.archive` or `.metallib` binaries, external corpora, or private/local hostnames and paths. Read external archives in-place via `--corpus` or `AGX_CORPUS_DIR`.
+- **Do not commit automatically** unless asked.
+
+## Toolchain and testing
+
+- **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
+- **Never run `xcrun metal` without `--no-cache` or inside a sandbox** (can cache broken stubs in `/var/folders/.../T/xcrun_db`). `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
+- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,cli}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
+
+## Commands
+
+Run from the repository root:
+
+```bash
+# Build native archive compiler and set up offline .venv
+./scripts/build_tools.sh
+
+# Run full test suite (unit + local GPU integration checks)
+./scripts/check.sh
+
+# Compile and inspect a single probe
+./scripts/probe.py --family probes.smoke --name empty --disasm --cfg
+
+# Aligned byte/bit diff between probes
+./scripts/diff_probes.py --family probes.smoke --names add_const_1,add_const_2
+
+# Cross-generation diff against a remote Mac over SSH (or --dirs DIR_A DIR_B)
+./scripts/diff_arches.py --all-families --remote <host> --quiet --show-diff
+
+# Measure decode coverage across a directory of .archive files
+./scripts/coverage.py --corpus /path/to/archives --glob '*.archive'
+
+# CLI disassembly
+.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls path/to/kernel.archive
+```
+
+## Code conventions
+
+- `@dataclass(frozen=True)` for model types; construct via keyword arguments.
+- Closed enums as `Literal[...]` aliases (e.g., `OpcodeKind`).
+- Google-style docstrings (`Args` / `Returns` / `Raises`).
+- Plain, explicit Python: standard loops and `if` statements over nested comprehensions, no walrus (`:=`), no clever unpacking, and no `setdefault`/`dict.get` control-flow tricks.
+- `unittest` test suite under `tests/`.

@@ -1,0 +1,27 @@
+; source=examples/03_threadgroup_barrier/kernel.metal.archive arch=applegpu_g15s coverage=100.0%
+; CFG blocks=1 loops=0
+
+block_0x0040 (0x0040..0x009e, preds=[-], succs=[-]):
+  0040  1ca01006                          get_sr        r1, tid.x
+  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1
+  0052  24a71006                          get_sr        r2l, sr0xa7
+  0056  2b050fbf102200000000              bitop         and r2, r2, 0x3f
+  0060  23040681160a00000000              bitop         xor r2l, r2l, 0x1
+  006a  e702560008088000440200300200      threadgroup_store  reg=r0, base=u4, idx=r2l
+  0078  070454610900                      threadgroup_barrier  flags=0x961
+  007e  67025400080a8000440d00c00800      threadgroup_load  reg=r0, base=u4, idx=r2h
+  008c  e700560001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1
+  009a  0e000000                          stop
+
+SCOREBOARD / STALL SUMMARY:
+  async_producers=2 wait_points=2 barriers=1 max_in_flight=1 high_stalls=1
+
+BLOCK STALLS:
+  BB_0x0040: async=2 waits=2 barriers=1 max_in_flight=1 min_dist=0 avg_dist=1.5 high_stalls=1
+
+BARRIER DRAINS:
+  0x0078 (BB_0x0040): scope=threadgroup flags=threadgroup pending_async=1 domains=device
+
+ASYNC DEPENDENCIES:
+  0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] dist=3 alu=3 wait=0x006a (severity=medium)
+  0x007e(threadgroup_load:threadgroup) -> 0x008c(device_store) [r0l,r0h] dist=0 alu=0 wait=0x008c (severity=high)

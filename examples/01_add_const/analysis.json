@@ -1,0 +1,536 @@
+{
+  "binary": {
+    "arch": "applegpu_g15s",
+    "kernel_index": 0,
+    "main_offset": 64,
+    "name": "probe",
+    "sha256": "6e1ecf7ce78b27ae60d8589bda3ef6cb031037eb639bf1a7564965933d9925a7",
+    "source_path": "examples/01_add_const/kernel.metal.archive",
+    "text_bytes": 106
+  },
+  "cfg": {
+    "blocks": [
+      {
+        "end": 106,
+        "instruction_offsets": [
+          64,
+          68,
+          82,
+          88,
+          102
+        ],
+        "predecessors": [],
+        "start": 64,
+        "successors": []
+      }
+    ],
+    "entry": 64,
+    "loops": []
+  },
+  "dataflow": {
+    "blocks": [
+      {
+        "block_start": 64,
+        "def_slots": [
+          "r0l",
+          "r0h",
+          "r1l",
+          "r1h"
+        ],
+        "live_in_slots": [],
+        "live_out_slots": [],
+        "peak_half_regs": 4,
+        "peak_regs": 2,
+        "use_slots": []
+      }
+    ],
+    "def_use_edges": [
+      {
+        "def_offset": 64,
+        "half_slot": 2,
+        "reg": "r1l",
+        "use_offset": 68
+      },
+      {
+        "def_offset": 64,
+        "half_slot": 3,
+        "reg": "r1h",
+        "use_offset": 68
+      },
+      {
+        "def_offset": 64,
+        "half_slot": 2,
+        "reg": "r1l",
+        "use_offset": 88
+      },
+      {
+        "def_offset": 64,
+        "half_slot": 3,
+        "reg": "r1h",
+        "use_offset": 88
+      },
+      {
+        "def_offset": 68,
+        "half_slot": 0,
+        "reg": "r0l",
+        "use_offset": 82
+      },
+      {
+        "def_offset": 68,
+        "half_slot": 1,
+        "reg": "r0h",
+        "use_offset": 82
+      },
+      {
+        "def_offset": 82,
+        "half_slot": 0,
+        "reg": "r0l",
+        "use_offset": 88
+      },
+      {
+        "def_offset": 82,
+        "half_slot": 1,
+        "reg": "r0h",
+        "use_offset": 88
+      }
+    ],
+    "loop_summaries": [],
+    "max_gpr_index": 1,
+    "peak_half_regs": 4,
+    "peak_regs": 2,
+    "sr_names_read": [
+      "tid.x"
+    ],
+    "uniform_regs_read": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "decode": {
+    "arch": "applegpu_g15s",
+    "coverage_pct": 100.0,
+    "decoded_bytes": 42,
+    "instruction_count": 5,
+    "invalid_branch_targets": [],
+    "main_offset": 64,
+    "total_bytes": 42,
+    "unknown_bytes": 0
+  },
+  "instructions": [
+    {
+      "branch_target": null,
+      "immediates": [],
+      "is_unknown": false,
+      "kind": "alu",
+      "mnemonic": "get_sr",
+      "note": "",
+      "offset": 64,
+      "operands": "r1, tid.x",
+      "raw": "1ca01006",
+      "reads": [
+        {
+          "count": 1,
+          "file": "sr",
+          "index": 160,
+          "name": "tid.x",
+          "text": "tid.x",
+          "width": 32
+        }
+      ],
+      "subop": "",
+      "sync": null,
+      "writes": [
+        {
+          "count": 1,
+          "file": "r",
+          "index": 1,
+          "text": "r1",
+          "width": 32
+        }
+      ]
+    },
+    {
+      "branch_target": null,
+      "immediates": [],
+      "is_unknown": false,
+      "kind": "mem",
+      "mnemonic": "device_load",
+      "note": "",
+      "offset": 68,
+      "operands": "reg=r0, base=u0:u1, idx=r1",
+      "raw": "6710440000012000510100404600",
+      "reads": [
+        {
+          "count": 1,
+          "file": "u",
+          "index": 0,
+          "text": "u0:u1",
+          "width": 64
+        },
+        {
+          "count": 1,
+          "file": "r",
+          "index": 1,
+          "text": "r1",
+          "width": 32
+        }
+      ],
+      "subop": "",
+      "sync": {
+        "async_domain": "device",
+        "barrier_mem_flags": [],
+        "barrier_scope": "",
+        "is_async_producer": true,
+        "is_barrier": false,
+        "producer_slot": null,
+        "raw_sync_bits": 68,
+        "unverified_bits": 68,
+        "wait_count": null,
+        "wait_mask": 0,
+        "wait_slots": []
+      },
+      "writes": [
+        {
+          "count": 1,
+          "file": "r",
+          "index": 0,
+          "text": "r0",
+          "width": 32
+        }
+      ]
+    },
+    {
+      "branch_target": null,
+      "immediates": [
+        {
+          "is_float": true,
+          "text": "0x58",
+          "value": 88,
+          "width": 7
+        }
+      ],
+      "is_unknown": false,
+      "kind": "alu",
+      "mnemonic": "f32_alu",
+      "note": "",
+      "offset": 82,
+      "operands": "fadd32.imm r0, fimm(0x58), r0",
+      "raw": "09b1140180c0",
+      "reads": [
+        {
+          "count": 1,
+          "file": "r",
+          "index": 0,
+          "text": "r0",
+          "width": 32
+        }
+      ],
+      "subop": "fadd32.imm",
+      "sync": {
+        "async_domain": "",
+        "barrier_mem_flags": [],
+        "barrier_scope": "",
+        "is_async_producer": false,
+        "is_barrier": false,
+        "producer_slot": null,
+        "raw_sync_bits": 192,
+        "unverified_bits": 0,
+        "wait_count": 1,
+        "wait_mask": 6,
+        "wait_slots": []
+      },
+      "writes": [
+        {
+          "count": 1,
+          "file": "r",
+          "index": 0,
+          "text": "r0",
+          "width": 32
+        }
+      ]
+    },
+    {
+      "branch_target": null,
+      "immediates": [],
+      "is_unknown": false,
+      "kind": "mem",
+      "mnemonic": "device_store",
+      "note": "",
+      "offset": 88,
+      "operands": "reg=r0, base=u2:u3, idx=r1",
+      "raw": "e700540001012100110000901100",
+      "reads": [
+        {
+          "count": 1,
+          "file": "r",
+          "index": 0,
+          "text": "r0",
+          "width": 32
+        },
+        {
+          "count": 1,
+          "file": "u",
+          "index": 2,
+          "text": "u2:u3",
+          "width": 64
+        },
+        {
+          "count": 1,
+          "file": "r",
+          "index": 1,
+          "text": "r1",
+          "width": 32
+        }
+      ],
+      "subop": "",
+      "sync": {
+        "async_domain": "",
+        "barrier_mem_flags": [],
+        "barrier_scope": "",
+        "is_async_producer": false,
+        "is_barrier": false,
+        "producer_slot": null,
+        "raw_sync_bits": 84,
+        "unverified_bits": 84,
+        "wait_count": null,
+        "wait_mask": 0,
+        "wait_slots": []
+      },
+      "writes": []
+    },
+    {
+      "branch_target": null,
+      "immediates": [],
+      "is_unknown": false,
+      "kind": "stop",
+      "mnemonic": "stop",
+      "note": "",
+      "offset": 102,
+      "operands": "",
+      "raw": "0e000000",
+      "reads": [],
+      "subop": "",
+      "sync": null,
+      "writes": []
+    }
+  ],
+  "metadata": {
+    "bindings": [
+      {
+        "access": "read",
+        "address_space": "device",
+        "element_size": 4,
+        "index": 0,
+        "name": "in",
+        "type_name": "float",
+        "uniform_reg": null
+      },
+      {
+        "access": "read_write",
+        "address_space": "device",
+        "element_size": 4,
+        "index": 1,
+        "name": "out",
+        "type_name": "float",
+        "uniform_reg": null
+      }
+    ],
+    "entry_symbol": "agc.main",
+    "gpr_count": 2,
+    "has_barrier": false,
+    "kernel_name": "probe",
+    "max_total_threads_per_threadgroup": null,
+    "preamble_symbol": "_agc.main.constant_program",
+    "present_sections": [
+      "__GPU_ARCH_LD_MD",
+      "__GPU_LD_MD",
+      "__GPU_METADATA",
+      "__GPU_REMARKS_MD",
+      "__GPU_STATS_MD",
+      "__descriptor",
+      "__metallib",
+      "__reflection"
+    ],
+    "reflection_args": [
+      {
+        "access": "read",
+        "address_space": "device",
+        "index": 0,
+        "kind": "buffer",
+        "name": "in",
+        "raw_flags": 262144,
+        "type_name": "float"
+      },
+      {
+        "access": "read_write",
+        "address_space": "device",
+        "index": 1,
+        "kind": "buffer",
+        "name": "out",
+        "raw_flags": 262144,
+        "type_name": "float"
+      },
+      {
+        "access": "",
+        "address_space": "",
+        "index": 0,
+        "kind": "attribute",
+        "name": "tid",
+        "raw_flags": 266240,
+        "type_name": "uint"
+      }
+    ],
+    "spill_bytes": 0,
+    "stage": "compute",
+    "stats": [
+      {
+        "name": "total",
+        "value": 164849
+      },
+      {
+        "name": "backend",
+        "value": 42868
+      }
+    ],
+    "threadgroup_memory_bytes": 0,
+    "uniform_reg_count": 4,
+    "unverified_fields": {
+      "__GPU_LD_MD.f0": {
+        "f18": 1,
+        "f29": 1,
+        "f38": 8,
+        "f39": 2,
+        "f40": 92,
+        "f43": 92,
+        "f5": 36
+      },
+      "__GPU_LD_MD.f3": {
+        "f3": 1
+      },
+      "__GPU_METADATA.f0": {
+        "f10": 132,
+        "f12": 132,
+        "f13": 132,
+        "f15": 1,
+        "f16": 1,
+        "f2": 136,
+        "f26": 60,
+        "f27": 52,
+        "f29": 60,
+        "f4": 128,
+        "f6": 132,
+        "f8": 132
+      }
+    },
+    "uses_dynamic_threadgroup_memory": false
+  },
+  "preamble": {
+    "active_bytes": 14,
+    "coverage_pct": 100.0,
+    "end_offset": 64,
+    "instructions": [
+      {
+        "immediates": [],
+        "is_unknown": false,
+        "kind": "alu",
+        "mnemonic": "bitop",
+        "offset": 0,
+        "operands": "lut0xc r0l, r0l, r0l",
+        "raw": "03000700020000006000",
+        "reads": [
+          {
+            "count": 1,
+            "file": "r",
+            "half": "l",
+            "index": 0,
+            "text": "r0l",
+            "width": 16
+          },
+          {
+            "count": 1,
+            "file": "r",
+            "half": "l",
+            "index": 0,
+            "text": "r0l",
+            "width": 16
+          }
+        ],
+        "subop": "lut0xc",
+        "writes": [
+          {
+            "count": 1,
+            "file": "r",
+            "half": "l",
+            "index": 0,
+            "text": "r0l",
+            "width": 16
+          }
+        ]
+      },
+      {
+        "immediates": [],
+        "is_unknown": false,
+        "kind": "stop",
+        "mnemonic": "stop",
+        "offset": 10,
+        "operands": "",
+        "raw": "0e000000",
+        "reads": [],
+        "subop": "",
+        "writes": []
+      }
+    ],
+    "padding_bytes": 50,
+    "start_offset": 0,
+    "symbol_name": "_agc.main.constant_program",
+    "total_bytes": 64,
+    "uniforms_written": [
+      "r0l"
+    ],
+    "unknown_bytes": 0
+  },
+  "scoreboard": {
+    "barriers": [],
+    "blocks": [
+      {
+        "async_producers": 1,
+        "avg_distance": 0.0,
+        "barrier_count": 0,
+        "block_start": 64,
+        "high_stall_count": 1,
+        "max_in_flight": 1,
+        "min_distance": 0,
+        "wait_points": 1
+      }
+    ],
+    "dependencies": [
+      {
+        "alu_between": 0,
+        "async_domain": "device",
+        "barrier_between": false,
+        "consumer_mnemonic": "f32_alu",
+        "consumer_offset": 82,
+        "cross_block": false,
+        "has_explicit_wait": true,
+        "inst_distance": 0,
+        "loop_carried": false,
+        "producer_mnemonic": "device_load",
+        "producer_offset": 68,
+        "registers": [
+          "r0l",
+          "r0h"
+        ],
+        "severity": "high",
+        "wait_offset": 82
+      }
+    ],
+    "high_stall_count": 1,
+    "loop_summaries": [],
+    "max_in_flight": 1,
+    "total_async_producers": 1,
+    "total_barriers": 0,
+    "total_wait_points": 1
+  }
+}

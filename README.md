@@ -1,0 +1,82 @@
+# agx-disassembler
+
+`agx-disasm` disassembles compiled Apple Silicon GPU (AGX3) compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses. It currently targets `applegpu_g15s` (M3 Pro) and `applegpu_g16s` (M4 Max) in pure Python 3.10+ with no third-party dependencies.
+
+## Quick start
+
+Build the native `.metal` -> `MTLBinaryArchive` compiler wrapper (`build/archive`) and set up `.venv/`:
+
+```bash
+./scripts/build_tools.sh
+```
+
+Compile a compute kernel and inspect it:
+
+```bash
+./build/archive --entry probe --out /tmp/add.archive examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm info /tmp/add.archive
+.venv/bin/python -m agx_disasm disasm --cfg --dataflow --stalls /tmp/add.archive
+```
+
+Output on `applegpu_g15s`:
+
+```text
+block_0x0040 (0x0040..0x006a, preds=[-], succs=[-]):
+  0040  1ca01006                          get_sr        r1, tid.x
+  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1
+  0052  09b1140180c0                      f32_alu       fadd32.imm r0, fimm(0x58), r0
+  0058  e700540001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1
+  0066  0e000000                          stop
+
+DATAFLOW SUMMARY:
+  peak_half_regs=4 peak_regs=2 max_gpr=r1 def_use_edges=8
+  uniforms_read=u0, u1, u2, u3
+  special_regs_read=tid.x
+```
+
+You can also run the Python API offline without compiling anything:
+
+```bash
+.venv/bin/python examples/python_api.py
+```
+
+See [examples/README.md](examples/README.md) for more examples (loops with Graphviz DOT output, threadgroup barriers, simdgroup MMA, and JSON export).
+
+## CLI overview
+
+- `list <file>` — list kernels inside a multi-kernel `.archive` or `.metallib` (`--json`, `--arch`)
+- `info <file>` — print slice architecture, symbols, register/threadgroup/spill counts, and buffer bindings (`--kernel`, `--all-kernels`)
+- `disasm <file>` — disassemble `_agc.main` with optional `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
+
+Helper scripts in `scripts/`:
+
+- `probe.py` — compile and inspect a single `.metal` file, inline snippet, or `probes/` entry
+- `diff_probes.py` — aligned byte/bit diff between two compiled probes
+- `diff_arches.py` — compile and compare probes across local and remote (`--remote <host>`) Apple GPUs
+- `coverage.py` — report decode coverage and top unknown prefixes across a directory of `.archive` files
+
+## How it works and limitations
+
+Apple does not publish the AGX3 instruction set or the binary archive metadata schema. Every opcode rule, operand bitfield, FlatBuffers metadata field, and wait bit here was isolated by compiling differential Metal probes (`probes/`) and diffing the resulting binaries; prior art (`dougallj/applegpu`, Mesa Asahi, `go-macos/metallib`) informed naming and overall structure.
+
+Limitations:
+
+- **Compute and matrix/MPP only.** Graphics, raster, texture, and raytracing opcodes are out of scope.
+- **Not a decompiler.** Outputs assembly, CFG/loops, liveness, and stall summaries rather than reconstructed MSL.
+- **Limited GPU slice table.** Only `applegpu_g15s` and `applegpu_g16s` are registered in `src/agx_disasm/macho.py`; other Apple GPU subtypes need their Mach-O subtype added and verified.
+- **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`, `fimm(0x58)`) instead of being guessed.
+- **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing.
+- **No AIR bitcode disassembly.** AIR-only `.metallib` files without a compiled `applegpu_*` slice raise an error listing the functions inside.
+
+## Testing
+
+```bash
+# Run offline unit tests + local GPU integration tests
+./scripts/check.sh
+```
+
+The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,cli}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
+
+## License
+
+Released under the [MIT License](LICENSE).

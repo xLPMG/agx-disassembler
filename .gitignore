@@ -1,0 +1,11 @@
+build/
+.venv/
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+*.archive
+*.metallib
+*.egg-info/
+.DS_Store
+corpus/

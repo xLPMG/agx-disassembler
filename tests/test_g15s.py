@@ -1,0 +1,457 @@
+"""Unit tests for the empirically verified applegpu_g15s ISA table."""
+
+import unittest
+
+from agx_disasm.decoder import DecodeResult, decode
+from agx_disasm.isa.base import Immediate, reg_r, reg_sr, reg_u
+from agx_disasm.isa.g15s import G15S_ISA
+from agx_disasm.macho import KernelBinary
+
+
+def _decode_hex(hex_str: str, main_offset: int = 0) -> DecodeResult:
+    raw = bytes.fromhex(hex_str)
+    binary = KernelBinary(
+        arch="applegpu_g15s",
+        text=raw,
+        main_offset=main_offset,
+        symbols={"_agc.main": main_offset},
+        sha256="unit-test",
+        source_path="synthetic-from-probes",
+    )
+    return decode(binary, isa=G15S_ISA)
+
+
+class G15sIsaTests(unittest.TestCase):
+    def test_basic_scalar_and_memory_instructions(self) -> None:
+        # Byte sequences taken directly from probes.smoke and probes.basic.
+        stream = (
+            "1ca01006"  # get_sr r1, tid.x (4B)
+            "44821006"  # get_sr r4l, lane_id (4B)
+            "2ca01106a0000000"  # get_sr r2, tid.x (8B)
+            "0c2a"  # mov_imm8 r0, 0x2a
+            "0cf802121808a201"  # mov_imm32 r0, 0x12345678
+            "0c80023e0000000c"  # mov_imm32 r0, 0x3f800000 (1.0f)
+            "0ca0420000000000"  # mov_imm32 r16, 0x20
+            "1ce042001e040000"  # mov_imm32 r17, 0xfe0
+            "0b000000"  # mov r0, 0x0
+            "0b080108"  # mov r0, src=0x8 ctrl=0x801
+            "2b020900"  # mov r2, src=0x2 ctrl=0x9
+            "13000001"  # zext_u16 r1, r1l
+            "6710440000012000510100404600"  # device_load 14B
+            "e710540000012100110000901100"  # device_store 14B
+            "0e000000"  # stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(res.invalid_branch_targets, ())
+        mnemonics = [inst.mnemonic for inst in res.instructions]
+        self.assertEqual(
+            mnemonics,
+            [
+                "get_sr",
+                "get_sr",
+                "get_sr",
+                "mov_imm8",
+                "mov_imm32",
+                "mov_imm32",
+                "mov_imm32",
+                "mov_imm32",
+                "mov",
+                "mov",
+                "mov",
+                "zext_u16",
+                "device_load",
+                "device_store",
+                "stop",
+            ],
+        )
+        self.assertEqual(res.instructions[0].operands, "r1, tid.x")
+        self.assertEqual(res.instructions[0].writes, (reg_r(1),))
+        self.assertEqual(res.instructions[0].reads, (reg_sr(0xA0, name="tid.x"),))
+        self.assertEqual(res.instructions[1].operands, "r4l, lane_id")
+        self.assertEqual(res.instructions[1].writes, (reg_r(4, width=16, half="l"),))
+        self.assertEqual(res.instructions[2].operands, "r2, tid.x")
+        self.assertEqual(res.instructions[3].operands, "r0, 0x2a")
+        self.assertEqual(res.instructions[3].immediates, (Immediate(value=42, width=7),))
+        self.assertEqual(res.instructions[4].operands, "r0, 0x12345678")
+        self.assertEqual(res.instructions[4].writes, (reg_r(0),))
+        self.assertEqual(res.instructions[5].operands, "r0, 0x3f800000")
+        self.assertEqual(res.instructions[6].operands, "r16, 0x20")
+        self.assertEqual(res.instructions[6].writes, (reg_r(16),))
+        self.assertEqual(res.instructions[7].operands, "r17, 0xfe0")
+        self.assertEqual(res.instructions[8].operands, "r0, 0x0")
+        self.assertEqual(res.instructions[9].operands, "r0, u4")
+        self.assertEqual(res.instructions[9].reads, (reg_u(4),))
+        self.assertEqual(res.instructions[9].writes, (reg_r(0),))
+        self.assertEqual(res.instructions[10].operands, "r2, r1")
+        self.assertEqual(res.instructions[10].reads, (reg_r(1),))
+        self.assertEqual(res.instructions[10].writes, (reg_r(2),))
+        self.assertEqual(res.instructions[11].operands, "r1, r1l")
+        self.assertEqual(res.instructions[11].reads, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(res.instructions[11].writes, (reg_r(1),))
+        self.assertEqual(res.instructions[12].operands, "reg=r0, base=u0:u1, idx=r1")
+        self.assertEqual(res.instructions[12].reads, (reg_u(0, width=64), reg_r(1)))
+        self.assertEqual(res.instructions[12].writes, (reg_r(0),))
+        self.assertEqual(res.instructions[13].operands, "reg=r0, base=u0:u1, idx=r1")
+        self.assertEqual(res.instructions[13].reads, (reg_r(0), reg_u(0, width=64), reg_r(1)))
+        self.assertEqual(res.instructions[13].writes, ())
+
+    def test_float_and_int_alu_instructions(self) -> None:
+        # Byte sequences taken from probes.basic and probes.int_alu.
+        stream = (
+            "09051801"  # f32_alu 4B
+            "09051c0100c0"  # f32_alu fadd32 6B
+            "09b1140180c0"  # f32_alu fadd32.imm 6B
+            "09011e05810802c0"  # f32_alu ffma32 8B
+            "10031802"  # f16_alu 4B
+            "10031c0200c0"  # f16_alu fadd16 6B
+            "10021e03810400c0"  # f16_alu ffma16 8B
+            "9f015600020800a81705"  # iadd 10B
+            "1f015600020010a81705"  # isub 10B
+            "9f00560002080040d02f2a00"  # imad/imul 12B
+            "2710540002001000f0130500"  # shift_extr 12B
+            "a7115400020010d8e200"  # asr 10B
+            "2705560002005c04"  # bitop_unary 8B
+            "0b051f01000000800000"  # bitop 10B
+            "0a03220d0502"  # icmp 6B
+            "0a0d2380060087020000"  # icmp 10B
+            "02011e0505c0"  # icmpsel 6B
+            "02090f8a810404c2"  # icmpsel 8B
+            "32013503228105002080"  # icmpsel 10B
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(
+            [inst.mnemonic for inst in res.instructions],
+            [
+                "f32_alu",
+                "f32_alu",
+                "f32_alu",
+                "f32_alu",
+                "f16_alu",
+                "f16_alu",
+                "f16_alu",
+                "iadd_isub",
+                "iadd_isub",
+                "imad_imul",
+                "shift_extr",
+                "asr",
+                "bitop_unary",
+                "bitop",
+                "icmp",
+                "icmp",
+                "icmpsel",
+                "icmpsel",
+                "icmpsel",
+                "stop",
+            ],
+        )
+
+    def test_control_flow_and_sync_targets(self) -> None:
+        # Forward branch from 0x00 (+22 -> 0x16 pop_exec), loop body at 0x0a,
+        # backward branch from 0x0c (-2 -> 0x0a) -> test valid loop target.
+        # Build exact offsets:
+        # 0x00: jmp_exec_none rel=+28 (0x1c) -> 0x1c (pop_exec)
+        # 0x0a: if_icmp (4B)
+        # 0x0e: while_icmp (4B)
+        # 0x12: jmp_exec_any rel=-8 (0xfffffff8) -> 0x0a (if_icmp)
+        # 0x1c: pop_exec (6B)
+        # 0x22: else_icmp (4B)
+        # 0x26: threadgroup_barrier (6B)
+        # 0x2c: stop (4B)
+        stream = (
+            "0f01541c000000000000"  # 0x00: jmp_exec_none -> 0x1c
+            "0f05541a"  # 0x0a: if_icmp
+            "8f045422"  # 0x0e: while_icmp
+            "0f0054f8ffffffffff00"  # 0x12: jmp_exec_any -> 0x0a
+            "0f0604010000"  # 0x1c: pop_exec
+            "0f042419"  # 0x22: else_icmp
+            "070454610900"  # 0x26: threadgroup_barrier
+            "0e000000"  # 0x2c: stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(res.invalid_branch_targets, ())
+        self.assertEqual(res.instructions[0].branch_target, 0x1C)
+        self.assertEqual(res.instructions[3].branch_target, 0x0A)
+        self.assertEqual(res.instructions[4].operands, "n=1")
+        self.assertEqual(res.instructions[6].kind, "sync")
+
+    def test_mma_and_alu17_operands(self) -> None:
+        # Vectors from probes.mma (sg_mma_f16_f32_acc, sg_mma_mul_no_acc,
+        # sg_mma_f16_f16_acc, sg_mma_diff_c, and coop_8).
+        stream = (
+            "cf02560200080a01ca432401"  # acc.f32 r2, a=r4l, b=r5l, c=r2
+            "cf02560200040000ca412400"  # mul.f32 r2, a=r2l, b=r0l
+            "cf0056040208040610628c00"  # mul.f16 r4, a=r4l, b=r2l (raw[11]=0)
+            "cf02560b009423044a422401"  # acc.f32 r11, a=r10l, b=r17l, c=r8
+            "cf125408009423094a422401"  # acc.f32 r8, a=r10l, b=r17l, c=r6
+            "cf225405009423084a422401"  # acc.f32 r5, a=r10l, b=r17l, c=r4
+            "cf42540200142201ca432401"  # acc.f32 r2, a=r10l, b=r17l, c=r2
+            "17005402031002c040010500"  # alu_17 r1l, src0=r8l
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(res.instructions[0].kind, "mma")
+        self.assertEqual(res.instructions[0].operands, "acc.f32 r2..r3, a=r4l..r4h, b=r5l..r5h, c=r2..r3")
+        self.assertEqual(
+            res.instructions[0].reads,
+            (
+                reg_r(4, width=16, half="l", count=2),
+                reg_r(5, width=16, half="l", count=2),
+                reg_r(2, width=32, count=2),
+            ),
+        )
+        self.assertEqual(res.instructions[0].writes, (reg_r(2, width=32, count=2),))
+        self.assertEqual(res.instructions[1].operands, "mul.f32 r2..r3, a=r2l..r2h, b=r0l..r0h")
+        self.assertEqual(res.instructions[2].operands, "acc.f16 r2l..r2h, a=r4l..r4h, b=r2l..r2h, c=r3l..r3h")
+        self.assertEqual(res.instructions[2].writes, (reg_r(2, width=16, half="l", count=2),))
+        self.assertEqual(res.instructions[3].operands, "acc.f32 r11..r12, a=r10l..r10h, b=r17l..r17h, c=r8..r9")
+        self.assertEqual(res.instructions[4].operands, "acc.f32 r8..r9, a=r10l..r10h, b=r17l..r17h, c=r6..r7")
+        self.assertEqual(res.instructions[5].operands, "acc.f32 r5..r6, a=r10l..r10h, b=r17l..r17h, c=r4..r5")
+        self.assertEqual(res.instructions[6].operands, "acc.f32 r2..r3, a=r10l..r10h, b=r17l..r17h, c=r2..r3")
+        self.assertEqual(res.instructions[7].mnemonic, "alu_17")
+        self.assertEqual(res.instructions[7].operands, "r1l, src0=r4l, ctrl=0x50140c002")
+        self.assertEqual(res.instructions[7].reads, (reg_r(4, width=16, half="l"),))
+        self.assertEqual(res.instructions[7].writes, (reg_r(1, width=16, half="l"),))
+
+    def test_stage2_new_rules_and_structured_operands(self) -> None:
+        # Vectors from Stage 2 differential probes (threadgroup, bitop4, sfu, conv,
+        # high-reg f32_alu/icmpsel, 10B/14B icmpsel, and ffma_rrr).
+        stream = (
+            "6712540204000000040d00800800"  # threadgroup_load r1l, u2, r0l
+            "e702560104008000040200200200"  # threadgroup_store r0h, u2, r0l
+            "cb890281"                      # bitop4_and r12, r4, r0
+            "4b830481"                      # bitop4_or r4, r1, r0
+            "eb3d7b3f"                      # bitop4_and/xor r30, r30, r31
+            "0b010ed5120a00000000"          # bitop xor r0, r0, 0x55
+            "af005406031802482000"          # sfu rcp r3, r6
+            "af015404020092400000"          # sfu rsqrt r2, r0
+            "27075616020096080200"          # conv f2i r11, r0
+            "a707540403048c20"              # conv i2f r2, r2
+            "39277c290020"                  # f32_alu fadd32 r19, r19, r20
+            "09011e05810802c0"              # f32_alu ffma32 r0, r0, r2, r4
+            "a2b345ab03d50500208000006000"  # icmpsel 14B r26
+            "32070d1f820807022080"          # icmpsel 10B r3
+            "0f05641a"                      # if_icmp
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(res.invalid_branch_targets, ())
+        self.assertEqual(res.instructions[0].mnemonic, "threadgroup_load")
+        self.assertEqual(res.instructions[0].reads, (reg_u(2), reg_r(0, width=16, half="l")))
+        self.assertEqual(res.instructions[0].writes, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(res.instructions[1].mnemonic, "threadgroup_store")
+        self.assertEqual(
+            res.instructions[1].reads,
+            (reg_r(0, width=16, half="h"), reg_u(2), reg_r(0, width=16, half="l")),
+        )
+        self.assertEqual(res.instructions[1].writes, ())
+        self.assertEqual(res.instructions[2].subop, "and")
+        self.assertEqual(res.instructions[2].writes, (reg_r(12),))
+        self.assertEqual(res.instructions[2].reads, (reg_r(4), reg_r(0)))
+        self.assertEqual(res.instructions[3].subop, "or")
+        self.assertEqual(res.instructions[4].subop, "xor")
+        self.assertEqual(res.instructions[4].writes, (reg_r(30),))
+        self.assertEqual(res.instructions[5].subop, "xor")
+        self.assertEqual(res.instructions[5].immediates, (Immediate(value=0x55, width=8),))
+        self.assertEqual(res.instructions[6].subop, "rcp")
+        self.assertEqual(res.instructions[6].writes, (reg_r(3),))
+        self.assertEqual(res.instructions[6].reads, (reg_r(6),))
+        self.assertEqual(res.instructions[7].subop, "rsqrt")
+        self.assertEqual(res.instructions[8].subop, "f32_to_u32")
+        self.assertEqual(res.instructions[9].subop, "u32_to_f32")
+        self.assertEqual(res.instructions[10].writes, (reg_r(19),))
+        self.assertEqual(res.instructions[10].reads, (reg_r(19), reg_r(20)))
+        self.assertEqual(res.instructions[11].subop, "ffma32")
+        self.assertEqual(res.instructions[11].reads, (reg_r(0), reg_r(2), reg_r(4)))
+        self.assertEqual(res.instructions[12].writes, (reg_r(26),))
+        self.assertEqual(len(res.instructions[12].raw), 14)
+        self.assertEqual(res.instructions[13].writes, (reg_r(3),))
+        self.assertEqual(len(res.instructions[13].raw), 10)
+        self.assertEqual(res.instructions[14].mnemonic, "if_icmp")
+
+    def test_stage3_ml_compute_opcodes(self) -> None:
+        # Vectors from probes.{convert,math,simd_shuffle,atomics,spills}.
+        stream = (
+            "270756000200b4480300"          # conv f32_to_i32 r0, r0
+            "a70756020204a020"              # conv u16_to_f16 r1l, r1l
+            "af02540c020092400000"          # sfu exp2 r6, r0
+            "2f025408020092400000"          # sfu log2 r4, r0
+            "2f00560c030492400200"          # sfu floor r6, r1
+            "470456020300042c1a00"          # simd_shuffle r1, r0
+            "bf11540403081403"              # simd_reduce r2, r2
+            "6711540000800100004200002000"  # device_atomic val=r0, base=u0:u1
+            "2c8019a500200000"              # atomic_read r2
+            "67035602040200001c00004c"      # threadgroup_atomic val=r1, base=u2, idx=r0h
+            "17175404030c00482202"          # alu_17_ext r2l, src0=r3l
+            "ef0056260402d7420060"          # local_store reg=r19..r22, idx=r2, slot=0x0
+            "6f0054120402970009000300"      # local_load reg=r9..r12, idx=r2, slot=0x9
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        self.assertEqual(res.invalid_branch_targets, ())
+        self.assertEqual(res.instructions[0].subop, "f32_to_i32")
+        self.assertEqual(res.instructions[0].reads, (reg_r(0),))
+        self.assertEqual(res.instructions[0].writes, (reg_r(0),))
+        self.assertEqual(res.instructions[1].subop, "u16_to_f16")
+        self.assertEqual(res.instructions[1].reads, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(res.instructions[1].writes, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(res.instructions[2].subop, "exp2")
+        self.assertEqual(res.instructions[2].writes, (reg_r(6),))
+        self.assertEqual(res.instructions[3].subop, "log2")
+        self.assertEqual(res.instructions[4].subop, "floor")
+        self.assertEqual(res.instructions[5].mnemonic, "simd_shuffle")
+        self.assertEqual(res.instructions[5].reads, (reg_r(0),))
+        self.assertEqual(res.instructions[5].writes, (reg_r(1),))
+        self.assertEqual(res.instructions[6].mnemonic, "simd_reduce")
+        self.assertEqual(res.instructions[6].reads, (reg_r(2),))
+        self.assertEqual(res.instructions[6].writes, (reg_r(2),))
+        self.assertEqual(res.instructions[7].mnemonic, "device_atomic")
+        self.assertEqual(res.instructions[7].reads, (reg_r(0), reg_u(0, width=64)))
+        self.assertEqual(res.instructions[8].mnemonic, "atomic_read")
+        self.assertEqual(res.instructions[8].writes, (reg_r(2),))
+        self.assertEqual(res.instructions[9].mnemonic, "threadgroup_atomic")
+        self.assertEqual(
+            res.instructions[9].reads,
+            (reg_r(1), reg_u(2), reg_r(0, width=16, half="h")),
+        )
+        self.assertEqual(res.instructions[10].mnemonic, "alu_17_ext")
+        self.assertEqual(res.instructions[10].writes, (reg_r(2, width=16, half="l"),))
+        self.assertEqual(res.instructions[11].mnemonic, "local_store")
+        self.assertEqual(res.instructions[11].reads, (reg_r(19, count=4), reg_r(2)))
+        self.assertEqual(res.instructions[11].writes, ())
+        self.assertEqual(res.instructions[11].immediates, (Immediate(value=0, width=8),))
+        self.assertEqual(res.instructions[12].mnemonic, "local_load")
+        self.assertEqual(res.instructions[12].reads, (reg_r(2),))
+        self.assertEqual(res.instructions[12].writes, (reg_r(9, count=4),))
+        self.assertEqual(res.instructions[12].immediates, (Immediate(value=9, width=8),))
+
+    def test_truncated_instruction_coalesced_as_unknown(self) -> None:
+        # 4 bytes of a 14-byte device_load cannot match device_load;
+        # decoder must step safely without raising.
+        res = _decode_hex("6710ffff")
+        self.assertEqual(res.decoded_bytes, 0)
+        self.assertEqual(res.unknown_bytes, 4)
+        self.assertTrue(res.instructions[0].is_unknown)
+
+    def test_sync_info_annotations(self) -> None:
+        # Real probe vectors from probes.scoreboard verifying SyncInfo bitfields.
+        stream = (
+            "6710440000012000510100404600"  # 0: device_load (async producer)
+            "9f015600020008a81305"          # 1: iadd with 0x56 wait bit
+            "9f115400021008a81304"          # 2: iadd with 0x54 no wait
+            "09c1140180c0"                  # 3: fadd32.imm 6B with 0xc0 wait
+            "09010e0921c00202"              # 4: ffma32 8B with 0x02 no wait
+            "09010e0d21c002c2"              # 5: ffma32 8B with 0xc2 wait
+            "0b010ed5120a00800000"          # 6: bitop 10B with raw[7]=0x80 wait
+            "0b010ed5120a00000000"          # 7: bitop 10B without wait
+            "cf02560200040000ca412400"      # 8: mma async producer + 0x56 wait
+            "070454410900"                  # 9: threadgroup_barrier none (0x941)
+            "070454610900"                  # 10: threadgroup_barrier tg (0x961)
+            "070454850800"                  # 11: threadgroup_barrier dev (0x885)
+            "0e000000"                      # 12: stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+
+        assert insts[0].sync is not None
+        self.assertTrue(insts[0].sync.is_async_producer)
+        self.assertEqual(insts[0].sync.async_domain, "device")
+        self.assertEqual(insts[0].sync.wait_mask, 0)
+
+        assert insts[1].sync is not None
+        self.assertEqual(insts[1].sync.wait_mask, 1)
+        assert insts[2].sync is not None
+        self.assertEqual(insts[2].sync.wait_mask, 0)
+
+        assert insts[3].sync is not None
+        self.assertEqual(insts[3].sync.wait_mask, 6)
+        assert insts[4].sync is not None
+        self.assertEqual(insts[4].sync.wait_mask, 0)
+        assert insts[5].sync is not None
+        self.assertEqual(insts[5].sync.wait_mask, 6)
+
+        assert insts[6].sync is not None
+        self.assertEqual(insts[6].sync.wait_mask, 1)
+        assert insts[7].sync is not None
+        self.assertEqual(insts[7].sync.wait_mask, 0)
+
+        assert insts[8].sync is not None
+        self.assertTrue(insts[8].sync.is_async_producer)
+        self.assertEqual(insts[8].sync.async_domain, "mma")
+        self.assertEqual(insts[8].sync.wait_mask, 1)
+
+        assert insts[9].sync is not None
+        self.assertTrue(insts[9].sync.is_barrier)
+        self.assertEqual(insts[9].sync.barrier_mem_flags, ())
+
+        assert insts[10].sync is not None
+        self.assertEqual(insts[10].sync.barrier_mem_flags, ("threadgroup",))
+
+        assert insts[11].sync is not None
+        self.assertEqual(insts[11].sync.barrier_mem_flags, ("device",))
+
+    def test_high_register_and_mpp_large_forms(self) -> None:
+        # Byte sequences taken directly from probes.high_regs and probes.mpp_large.
+        stream = (
+            "0ca0d006"  # get_sr r48, tid.x (get_sr_hi)
+            "cc88a200080cd202"  # mov_imm32 r44, 0x5a5a08 (mov_imm32_hi)
+            "0b00c000"  # mov r48, 0x0 (mov_zero_hi)
+            "fca04a0000000000"  # mov_imm32 r31, 0x20 with bit-19 flag (mm128x64_sg4_f16)
+            "e4a455a200000010"  # get_sr r30l, tgit.x, 8B long form (mm128x64_sg4_f16)
+            "54ba4004"  # get_sr r21l, sr0xba, 4B form (mm128x64_sg4_f32)
+            "0a292aa08702"  # icmp, byte 2 0x2a -> 6B (mm128x64_sg4_f32)
+            "0a1c2b81060080020000"  # icmp, byte 2 0x2b -> 10B (mm128x64_sg4_f32)
+            "0ff55721"  # if_icmp with bit 16 (mm128x64_sg4_f32)
+            "8f845722"  # while_icmp with bit 16 (mm128x64_sg4_f32)
+            "06f0"  # op06 (mm128x64_sg4_f32)
+            "2701540c031c1430f0150900"  # asr r6, r7, 0x5, 12B immediate form (mm128x64_sg4_f32 preamble)
+            "4481260000000000"  # mov_imm32 r4l, 0x1 with bit-18 flag (k0_64x32_sg4_f16)
+            "0f000400000000000000"  # exec_ctrl, no branch target (k0_64x32_sg4_f16)
+            "0e000000"  # stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual(
+            [(inst.mnemonic, len(inst.raw)) for inst in insts],
+            [
+                ("get_sr", 4),
+                ("mov_imm32", 8),
+                ("mov", 4),
+                ("mov_imm32", 8),
+                ("get_sr", 8),
+                ("get_sr", 4),
+                ("icmp", 6),
+                ("icmp", 10),
+                ("if_icmp", 4),
+                ("while_icmp", 4),
+                ("op06", 2),
+                ("asr", 12),
+                ("mov_imm32", 8),
+                ("exec_ctrl", 10),
+                ("stop", 4),
+            ],
+        )
+        self.assertEqual(insts[0].operands, "r48, tid.x")
+        self.assertEqual(insts[0].writes, (reg_r(48),))
+        self.assertEqual(insts[1].operands, "r44, 0x5a5a08")
+        self.assertEqual(insts[1].writes, (reg_r(44),))
+        self.assertEqual(insts[2].operands, "r48, 0x0")
+        self.assertEqual(insts[2].writes, (reg_r(48),))
+        self.assertEqual(insts[3].operands, "r31, 0x20, b19")
+        self.assertEqual(insts[4].operands, "r30l, tgit.x")
+        self.assertEqual(insts[10].operands, "mask=0xf0")
+        self.assertEqual(insts[11].operands, "r6, r7, 0x5")
+        self.assertEqual(insts[12].operands, "r4l, 0x1, b18")
+        self.assertIsNone(insts[13].branch_target)
+
+
+if __name__ == "__main__":
+    unittest.main()

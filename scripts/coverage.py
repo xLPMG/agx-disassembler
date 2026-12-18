@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Measure ISA decode coverage and top unknown prefixes across an archive corpus."""
+
+import argparse
+from collections import Counter
+import os
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from agx_disasm.cfg import build_cfg
+from agx_disasm.decoder import decode
+from agx_disasm.macho import extract_kernel
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Report decode coverage on a corpus of .archive files.")
+    parser.add_argument(
+        "--corpus",
+        default=os.environ.get("AGX_CORPUS_DIR"),
+        help="Directory containing .archive files (defaults to AGX_CORPUS_DIR).",
+    )
+    parser.add_argument("--glob", default="*.archive", help="Glob pattern inside --corpus.")
+    parser.add_argument("--arch", default=None, help="Optional applegpu_* slice override.")
+    parser.add_argument("--top", type=int, default=15, help="Number of top unknown 2-byte prefixes to print.")
+    parser.add_argument("--summary", action="store_true", help="Print only totals and top unknown prefixes.")
+    parser.add_argument("--max-rows", type=int, default=20, help="Max per-archive rows to print (0 = unlimited).")
+    args = parser.parse_args()
+
+    if not args.corpus:
+        raise SystemExit("Pass --corpus or set AGX_CORPUS_DIR to a directory of .archive files.")
+
+    corpus_dir = Path(args.corpus)
+    if not corpus_dir.is_dir():
+        raise SystemExit(f"Corpus directory does not exist: {str(corpus_dir)!r}")
+
+    archives = sorted(corpus_dir.glob(args.glob))
+    if not archives:
+        raise SystemExit(f"No archives matching {args.glob!r} in {str(corpus_dir)!r}")
+
+    prefix_counts: Counter[str] = Counter()
+    total_scanned = 0
+    total_decoded = 0
+    total_bad_branches = 0
+
+    header = (
+        f"{'file':<36s} {'arch':<14s} {'bytes':>6s} {'dec':>6s} {'unk':>6s} "
+        f"{'cov%':>6s} {'blk':>4s} {'loop':>4s} {'bad_br':>6s}"
+    )
+    if not args.summary:
+        print(header)
+        print("-" * len(header))
+
+    shown_rows = 0
+    omitted_rows = 0
+    for archive_path in archives:
+        binary = extract_kernel(archive_path, arch=args.arch)
+        result = decode(binary)
+        cfg = build_cfg(result)
+        total_scanned += result.total_bytes
+        total_decoded += result.decoded_bytes
+        total_bad_branches += len(result.invalid_branch_targets)
+
+        for inst in result.instructions:
+            if not inst.is_unknown:
+                continue
+            for idx in range(0, len(inst.raw) - 1, 2):
+                prefix_counts[inst.raw[idx : idx + 2].hex()] += 1
+
+        if not args.summary:
+            if args.max_rows == 0 or shown_rows < args.max_rows:
+                print(
+                    f"{archive_path.name:<36s} {result.arch:<14s} {result.total_bytes:>6d} "
+                    f"{result.decoded_bytes:>6d} {result.unknown_bytes:>6d} "
+                    f"{result.coverage_pct:>5.1f}% {len(cfg.blocks):>4d} "
+                    f"{len(cfg.loops):>4d} {len(result.invalid_branch_targets):>6d}"
+                )
+                shown_rows += 1
+            else:
+                omitted_rows += 1
+
+    overall_pct = (100.0 * total_decoded / total_scanned) if total_scanned else 100.0
+    if not args.summary:
+        if omitted_rows > 0:
+            print(f"... ({omitted_rows} more rows omitted; pass --max-rows 0 to show all)")
+        print("-" * len(header))
+    print(
+        f"Total archives={len(archives)} bytes={total_scanned} decoded={total_decoded} "
+        f"unknown={total_scanned - total_decoded} coverage={overall_pct:.1f}% "
+        f"bad_br={total_bad_branches}"
+    )
+
+    if prefix_counts and args.top > 0:
+        print(f"\nTop {args.top} unknown 2-byte aligned chunks (by occurrence count):")
+        for prefix, count in prefix_counts.most_common(args.top):
+            print(f"  {prefix}  {count}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,30 @@
+source: examples/01_add_const/kernel.metal.archive
+index: 0
+name: probe
+arch: applegpu_g15s
+text_bytes: 106
+main_offset: 0x0040 (64)
+main_bytes: 42
+sha256: 6e1ecf7ce78b27ae60d8589bda3ef6cb031037eb639bf1a7564965933d9925a7
+symbols:
+  0x0040  _agc.main
+  0x0000  _agc.main.constant_program
+metadata:
+  kernel_name: probe
+  stage: compute
+  entry_symbol: agc.main
+  preamble_symbol: _agc.main.constant_program
+  gpr_count: 2
+  uniform_reg_count: 4
+  threadgroup_memory_bytes: 0
+  spill_bytes: 0
+  has_barrier: False
+  uses_dynamic_threadgroup_memory: False
+  bindings:
+    [0] device read float in size=4
+    [1] device read_write float out size=4
+  attributes:
+    uint tid
+  stats: total=164849, backend=42868
+  sections: __GPU_ARCH_LD_MD, __GPU_LD_MD, __GPU_METADATA, __GPU_REMARKS_MD, __GPU_STATS_MD, __descriptor, __metallib, __reflection
+preamble: active=14B total=64B padding=50B unknown=0B
