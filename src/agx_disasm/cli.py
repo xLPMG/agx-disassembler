@@ -52,6 +52,7 @@ from agx_disasm.stats import (
     format_stats_table,
     kernel_stats_to_dict,
 )
+from agx_disasm.svg import format_cfg_svg
 
 _SUPPORTED_MSL_VERSIONS: Tuple[str, ...] = ("3.1", "3.2", "4.0")
 _STATS_GROUPS: Tuple[str, ...] = ("all", "kind", "mnemonic", "subop")
@@ -494,64 +495,97 @@ def _kernel_to_json(binary: KernelBinary) -> Dict[str, object]:
     )
 
 
+def _emit_output(text: str, out_path: Optional[str]) -> None:
+    if out_path is None:
+        print(text, end="" if text.endswith("\n") else "\n")
+        return
+    dest = Path(out_path)
+    try:
+        if dest.parent and str(dest.parent) != ".":
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = text if text.endswith("\n") else f"{text}\n"
+        dest.write_text(payload, encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Failed to write output file {str(dest)!r}: {exc}") from exc
+
+
 def _cmd_disasm(args: argparse.Namespace) -> int:
     is_multi, binaries = _load_binaries(args)
     show_hex = not args.no_hex
+    out_path: Optional[str] = getattr(args, "out", None)
+
+    if args.svg and out_path is not None and is_multi and len(binaries) > 1:
+        raise ValueError(
+            "--out with --svg requires a single kernel; select one with --kernel NAME"
+        )
 
     if args.json:
         if is_multi:
             kernel_dicts: List[Dict[str, object]] = []
             for binary in binaries:
                 kernel_dicts.append(_kernel_to_json(binary))
-            print(
-                json.dumps(
-                    {"source_path": args.archive, "kernels": kernel_dicts},
-                    indent=2,
-                    sort_keys=True,
-                )
+            payload = json.dumps(
+                {"source_path": args.archive, "kernels": kernel_dicts},
+                indent=2,
+                sort_keys=True,
             )
         else:
-            print(
-                json.dumps(
-                    _kernel_to_json(binaries[0]),
-                    indent=2,
-                    sort_keys=True,
-                )
+            payload = json.dumps(
+                _kernel_to_json(binaries[0]),
+                indent=2,
+                sort_keys=True,
             )
+        _emit_output(payload, out_path)
         return 0
 
+    chunks: List[str] = []
     for idx, binary in enumerate(binaries):
         result = decode(binary)
         meta = extract_metadata(binary)
         u_labels = uniform_binding_labels(meta)
+        label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
         if is_multi:
-            label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
             if idx > 0:
-                print()
+                chunks.append("")
             if args.dot:
-                print(f"// === kernel [{binary.kernel_index}] {label} ===")
+                chunks.append(f"// === kernel [{binary.kernel_index}] {label} ===")
+            elif args.svg:
+                chunks.append(f"<!-- === kernel [{binary.kernel_index}] {label} === -->")
             elif args.summary:
-                print(f"=== kernel [{binary.kernel_index}] {label} ===")
+                chunks.append(f"=== kernel [{binary.kernel_index}] {label} ===")
             else:
-                print(f"; === kernel [{binary.kernel_index}] {label} ===")
+                chunks.append(f"; === kernel [{binary.kernel_index}] {label} ===")
 
         if args.dot:
             cfg = build_cfg(result)
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
             sb = analyze_scoreboard(cfg, df) if args.stalls else None
-            print(format_cfg_dot(cfg, df=df if args.dataflow else None, sb=sb))
+            chunks.append(format_cfg_dot(cfg, df=df if args.dataflow else None, sb=sb))
+        elif args.svg:
+            cfg = build_cfg(result)
+            df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
+            sb = analyze_scoreboard(cfg, df) if args.stalls else None
+            title = f"{label} ({binary.arch}) - {binary.source_path}"
+            chunks.append(
+                format_cfg_svg(
+                    cfg,
+                    df=df if args.dataflow else None,
+                    sb=sb,
+                    title=title,
+                )
+            )
         elif args.summary:
             cfg = build_cfg(result)
             df = analyze_dataflow(cfg)
             sb = analyze_scoreboard(cfg, df)
             pre = decode_preamble(binary)
-            print(format_kernel_summary(binary, result, cfg, df, meta, sb, preamble=pre))
+            chunks.append(format_kernel_summary(binary, result, cfg, df, meta, sb, preamble=pre))
         elif args.cfg or args.loops or args.dataflow or args.stalls or args.counts:
             if args.preamble:
                 pre = decode_preamble(binary)
                 if pre is not None:
-                    print(format_preamble(pre, show_hex=show_hex))
-                    print()
+                    chunks.append(format_preamble(pre, show_hex=show_hex))
+                    chunks.append("")
             cfg = build_cfg(result)
             src_hdr = (
                 f"; source={binary.source_path} arch={binary.arch} "
@@ -559,9 +593,9 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
             )
             if result.unknown_span_count > 0:
                 src_hdr = f"{src_hdr} unknown_spans={result.unknown_span_count}"
-            print(src_hdr)
+            chunks.append(src_hdr)
             if args.cfg or args.loops:
-                print(
+                chunks.append(
                     format_cfg(
                         cfg,
                         show_hex=show_hex,
@@ -572,25 +606,27 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
             if args.dataflow and df is not None:
                 if args.cfg or args.loops:
-                    print()
-                print(format_dataflow(cfg, df))
+                    chunks.append("")
+                chunks.append(format_dataflow(cfg, df))
             if args.stalls:
                 if args.cfg or args.loops or args.dataflow:
-                    print()
+                    chunks.append("")
                 sb = analyze_scoreboard(cfg, df)
-                print(format_scoreboard(cfg, sb))
+                chunks.append(format_scoreboard(cfg, sb))
             if args.counts:
                 if args.cfg or args.loops or args.dataflow or args.stalls:
-                    print()
+                    chunks.append("")
                 kstats = analyze_kernel_stats(binary, result=result, cfg=cfg)
-                print(format_kernel_stats(kstats))
+                chunks.append(format_kernel_stats(kstats))
         else:
             if args.preamble:
                 pre = decode_preamble(binary)
                 if pre is not None:
-                    print(format_preamble(pre, show_hex=show_hex))
-                    print()
-            print(format_disassembly(result, show_hex=show_hex, uniform_labels=u_labels))
+                    chunks.append(format_preamble(pre, show_hex=show_hex))
+                    chunks.append("")
+            chunks.append(format_disassembly(result, show_hex=show_hex, uniform_labels=u_labels))
+
+    _emit_output("\n".join(chunks), out_path)
     return 0
 
 
@@ -874,9 +910,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fmt_group.add_argument("--dot", action="store_true", help="Emit CFG in Graphviz DOT format.")
     fmt_group.add_argument(
+        "--svg",
+        action="store_true",
+        help="Render CFG as standalone SVG (pure Python, no Graphviz required).",
+    )
+    fmt_group.add_argument(
         "--json",
         action="store_true",
         help="Emit disassembly, CFG, and dataflow as JSON.",
+    )
+    disasm_parser.add_argument(
+        "--out",
+        default=None,
+        metavar="PATH",
+        help="Write output directly to PATH instead of stdout.",
     )
     disasm_parser.add_argument("--no-hex", action="store_true", help="Omit raw hex bytes.")
     disasm_parser.set_defaults(func=_cmd_disasm)

@@ -100,6 +100,88 @@ class CliTests(unittest.TestCase):
         self.assertIn("dataflow", payload)
         self.assertGreaterEqual(len(payload["instructions"]), 2)
 
+    def test_disasm_svg_and_out_flag(self) -> None:
+        out_plain = self._run_cli(["disasm", "--svg", "dummy.archive"], self._mock_binary())
+        self.assertIn("<svg xmlns=", out_plain)
+        self.assertIn('id="bb_0x0000"', out_plain)
+        self.assertNotIn("peak_half=", out_plain)
+
+        out_df = self._run_cli(
+            ["disasm", "--svg", "--dataflow", "dummy.archive"], self._mock_binary()
+        )
+        self.assertIn("<svg xmlns=", out_df)
+        self.assertIn("peak_half=", out_df)
+
+        # High stall coloring in SVG
+        stall_code = bytes.fromhex(
+            "1ca01006"                      # get_sr r1, tid.x
+            "6710440000012000510100404600"  # device_load reg=r0
+            "09b9150180c0"                  # fmul32.imm r0 (wait)
+            "e700540001012100110000901100"  # device_store reg=r0
+            "0e000000"                      # stop
+        )
+        stall_bin = KernelBinary(
+            arch="applegpu_g15s",
+            text=stall_code,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="stalls123",
+            source_path="stalls.archive",
+        )
+        out_stalls = self._run_cli(["disasm", "--svg", "--stalls", "stalls.archive"], stall_bin)
+        self.assertIn("high stall", out_stalls)
+        self.assertIn('stroke="#ea580c"', out_stalls)
+
+        # --out writes directly to file (creating nested parent dirs) and leaves stdout empty.
+        with tempfile.TemporaryDirectory() as tmp:
+            svg_path = Path(tmp) / "nested" / "cfg.svg"
+            stdout = self._run_cli(
+                ["disasm", "--svg", "--dataflow", "--out", str(svg_path), "dummy.archive"],
+                self._mock_binary(),
+            )
+            self.assertEqual(stdout, "")
+            written = svg_path.read_text(encoding="utf-8")
+            self.assertIn("<svg xmlns=", written)
+            self.assertIn("peak_half=", written)
+
+            dot_path = Path(tmp) / "cfg.dot"
+            stdout_dot = self._run_cli(
+                ["disasm", "--dot", "--out", str(dot_path), "dummy.archive"],
+                self._mock_binary(),
+            )
+            self.assertEqual(stdout_dot, "")
+            self.assertIn("digraph cfg {", dot_path.read_text(encoding="utf-8"))
+
+            # --out with --svg and multiple kernels must fail clearly.
+            k0 = self._mock_binary()
+            k1 = KernelBinary(
+                arch="applegpu_g15s",
+                text=self._mock_binary().text,
+                main_offset=0,
+                symbols={"_agc.main": 0},
+                sha256="def456",
+                source_path="multi.archive",
+                name="kernel_b",
+                kernel_index=1,
+            )
+            with patch("agx_disasm.cli.extract_kernels", return_value=(k0, k1)):
+                with self.assertRaises(ValueError):
+                    cli.main(
+                        ["disasm", "--all-kernels", "--svg", "--out", str(svg_path), "multi.archive"]
+                    )
+
+        # Mutual exclusivity of --svg with --dot / --json / --summary
+        stderr_buf = io.StringIO()
+        for bad_argv in (
+            ["disasm", "--svg", "--dot", "dummy.archive"],
+            ["disasm", "--svg", "--json", "dummy.archive"],
+            ["disasm", "--svg", "--summary", "dummy.archive"],
+        ):
+            with contextlib.redirect_stderr(stderr_buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.main(bad_argv)
+            self.assertEqual(ctx.exception.code, 2)
+
     def test_dot_and_json_mutually_exclusive(self) -> None:
         stderr_buf = io.StringIO()
         with contextlib.redirect_stderr(stderr_buf):

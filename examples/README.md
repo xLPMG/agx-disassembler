@@ -2,7 +2,7 @@
 
 Self-contained examples showing Metal Shading Language (`.metal`) inputs, compiled `applegpu_g15s` (M3 Pro) outputs, CLI usage, and Python API usage.
 
-> **Note:** Checked-in `.txt`, `.dot`, and `.json` outputs were captured from real `MTLBinaryArchive` builds on `applegpu_g15s` (M3 Pro). Exact register allocation or scheduling can vary slightly across macOS/Metal toolchain versions or on M4 (`applegpu_g16s`). Compiled `.archive` binaries are gitignored and not committed.
+> **Note:** Checked-in `.txt`, `.dot`, `.svg`, and `.json` outputs were captured from real `MTLBinaryArchive` builds on `applegpu_g15s` (M3 Pro). Exact register allocation or scheduling can vary slightly across macOS/Metal toolchain versions or on M4 (`applegpu_g16s`). Compiled `.archive` binaries are gitignored and not committed.
 
 ## Quickstart
 
@@ -26,7 +26,7 @@ Self-contained examples showing Metal Shading Language (`.metal`) inputs, compil
 | Example | Input | Saved `applegpu_g15s` outputs | What it demonstrates |
 | --- | --- | --- | --- |
 | `01_add_const` | [kernel.metal](01_add_const/kernel.metal) | [info.txt](01_add_const/info.txt), [disasm.txt](01_add_const/disasm.txt), [analysis.json](01_add_const/analysis.json) | Minimal compute kernel, `_agc.main.constant_program` preamble (`--preamble`), instruction count histograms (`--counts`), reflection, and full JSON export (`--json`). |
-| `02_loop_sum` | [kernel.metal](02_loop_sum/kernel.metal) | [info.txt](02_loop_sum/info.txt), [disasm.txt](02_loop_sum/disasm.txt), [summary.txt](02_loop_sum/summary.txt), [cfg.dot](02_loop_sum/cfg.dot) | Dynamic `for` loop, 5-block CFG, natural loop detection (`--loops`), kernel/loop instruction counts (`--summary`, `--counts`), and Graphviz DOT export (`--dot`). |
+| `02_loop_sum` | [kernel.metal](02_loop_sum/kernel.metal) | [info.txt](02_loop_sum/info.txt), [disasm.txt](02_loop_sum/disasm.txt), [summary.txt](02_loop_sum/summary.txt), [cfg.dot](02_loop_sum/cfg.dot), [cfg.svg](02_loop_sum/cfg.svg) | Dynamic `for` loop, 5-block CFG, natural loop detection (`--loops`), kernel/loop instruction counts (`--summary`, `--counts`), Graphviz DOT export (`--dot`), and standalone SVG rendering (`--svg --out`). |
 | `03_threadgroup_barrier` | [kernel.metal](03_threadgroup_barrier/kernel.metal) | [info.txt](03_threadgroup_barrier/info.txt), [disasm.txt](03_threadgroup_barrier/disasm.txt) | Shared `threadgroup` memory loads/stores (`256B` reported in metadata), `threadgroup_barrier` async drain tracking (`--stalls`), and opcode mix histograms (`--counts`). |
 | `04_simdgroup_mma` | [kernel.metal](04_simdgroup_mma/kernel.metal) | [info.txt](04_simdgroup_mma/info.txt), [disasm.txt](04_simdgroup_mma/disasm.txt) | 8x8 `simdgroup_multiply_accumulate` (`mma`), 3 in-flight `device_load` ops, async stall distances, and compute-vs-address instruction mix (`--counts`). |
 
@@ -82,7 +82,13 @@ Run with no arguments to decode an embedded 42-byte `applegpu_g15s` kernel (`01_
 .venv/bin/python -m agx_disasm diff --by-subop --entry-a kernel_v1 --entry-b kernel_v2 kernels.metal kernels.metal
 ```
 
-- **Render a CFG with Graphviz:**
+- **Render a CFG as an SVG image (pure Python, no Graphviz required):**
+
+```bash
+.venv/bin/python -m agx_disasm disasm --svg --dataflow --stalls --out /tmp/loop_sum_cfg.svg examples/02_loop_sum/kernel.metal
+```
+
+  See the saved output at [02_loop_sum/cfg.svg](02_loop_sum/cfg.svg). Or render the exported DOT file with Graphviz if installed:
 
 ```bash
 dot -Tsvg examples/02_loop_sum/cfg.dot -o /tmp/loop_sum_cfg.svg

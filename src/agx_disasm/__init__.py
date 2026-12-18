@@ -104,6 +104,7 @@ from agx_disasm.stats import (
     kernel_stats_to_dict,
     subop_label,
 )
+from agx_disasm.svg import format_cfg_svg
 
 __all__ = [
     "ArgumentReflection",
@@ -178,6 +179,7 @@ __all__ = [
     "find_metal_lipo",
     "format_cfg",
     "format_cfg_dot",
+    "format_cfg_svg",
     "format_dataflow",
     "format_disassembly",
     "format_kernel_diff",

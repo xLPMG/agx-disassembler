@@ -45,6 +45,13 @@ PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm diff --by-subop \
 echo
 
 echo "========================================"
+echo "Rendering 02_loop_sum CFG as standalone SVG (--svg --dataflow --stalls --out)..."
+PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm disasm --svg --dataflow --stalls \
+    --out "$TMPDIR/02_loop_sum.svg" "$ROOT/examples/02_loop_sum/kernel.metal"
+echo "Wrote $TMPDIR/02_loop_sum.svg"
+echo
+
+echo "========================================"
 echo "Running python_api.py on 01_add_const..."
 "$ARCHIVE_BIN" --entry probe --out "$TMPDIR/01_add_const.archive" \
     "$ROOT/examples/01_add_const/kernel.metal"

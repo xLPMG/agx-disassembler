@@ -11,10 +11,11 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/decoder.py`: Linear instruction decode, unknown-span coalescing, and branch-target boundary validation.
 - `src/agx_disasm/cfg.py`: Basic blocks, dominators, and natural loop detection.
 - `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
+- `src/agx_disasm/svg.py`: Pure-Python layered DAG SVG renderer for CFGs (loops, back-edges, forward skip edges, optional dataflow/stall annotations).
 - `src/agx_disasm/scoreboard.py`: Async producer/wait tracking, barrier drains, and static stall summaries.
 - `src/agx_disasm/stats.py`: Instruction and byte count histograms (`kind`, `mnemonic`, `subop`), functional mix ratios, and multi-kernel/corpus table & CSV summaries.
 - `src/agx_disasm/diff.py`: Side-by-side static metric comparison between two kernels (metadata, instruction/loop mix with kind/mnemonic/subop granularity, liveness, and stalls).
-- `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, and direct `.metal` compilation via `build/archive`).
+- `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, `--svg`, `--out`, and direct `.metal` compilation via `build/archive`).
 - `tools/archive.mm`: Native Metal compiler wrapper producing `MTLBinaryArchive` files.
 - `probes/`: Differential probe families exporting `PROBES: Dict[str, Tuple[str, str]]`.
 - `scripts/`: Setup, test, probe inspection, bit-diff, cross-arch diff, and coverage scripts.
@@ -35,7 +36,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 
 - **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
 - **Never run `xcrun metal` without `--no-cache` or inside a sandbox** (can cache broken stubs in `/var/folders/.../T/xcrun_db`). `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
-- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
+- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
 
 ## Commands
 
@@ -63,6 +64,7 @@ Run from the repository root:
 # CLI disassembly, instruction stats, compact summary, or side-by-side diff (accepts .archive, .metallib, or .metal)
 .venv/bin/python -m agx_disasm disasm --summary path/to/kernel.metal
 .venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls --counts path/to/kernel.archive
+.venv/bin/python -m agx_disasm disasm --svg --dataflow --stalls --out cfg.svg path/to/kernel.metal
 .venv/bin/python -m agx_disasm stats --table path/to/corpus/
 .venv/bin/python -m agx_disasm diff --by-subop path/to/a.metal path/to/b.metal
 ```
