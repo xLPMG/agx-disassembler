@@ -1,5 +1,7 @@
 """Offline unit tests for instruction counting, histograms, and mix ratios."""
 
+import csv
+import io
 import json
 from typing import Optional
 import unittest
@@ -8,10 +10,14 @@ from agx_disasm.cfg import build_cfg
 from agx_disasm.decoder import DecodeResult, Instruction
 from agx_disasm.macho import KernelBinary
 from agx_disasm.stats import (
+    aggregate_scope_stats,
     analyze_kernel_stats,
+    corpus_stats_to_dict,
     count_instructions,
     format_kernel_stats,
     format_scope_stats,
+    format_stats_csv,
+    format_stats_table,
     kernel_stats_to_dict,
     subop_label,
 )
@@ -187,6 +193,82 @@ class StatsTests(unittest.TestCase):
             format_kernel_stats(kstats, group="bad")  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             format_kernel_stats(kstats, top=0)
+
+    def test_aggregate_table_csv_and_corpus_dict(self) -> None:
+        insts_a = (
+            _inst(0x00, 4, "get_sr", "alu"),
+            _inst(0x04, 14, "device_load", "mem"),
+            _inst(0x12, 6, "f32_alu", "alu", subop="fadd32"),
+            _inst(0x18, 4, "stop", "stop"),
+        )
+        res_a = DecodeResult("applegpu_g15s", 0x00, insts_a, 28, 28, 0, ())
+        bin_a = KernelBinary(
+            arch="applegpu_g15s",
+            text=b"\x00" * 28,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="aaa",
+            source_path="a.archive",
+            name="kern_a",
+        )
+        ks_a = analyze_kernel_stats(bin_a, result=res_a, cfg=build_cfg(res_a))
+
+        insts_b = (
+            _inst(0x00, 12, "mma", "mma", subop="acc.f32"),
+            _inst(0x0C, 6, "f32_alu", "alu", subop="fadd32"),
+            _inst(0x12, 4, "unknown", "other", is_unknown=True),
+            _inst(0x16, 4, "stop", "stop"),
+        )
+        res_b = DecodeResult("applegpu_g16s", 0x00, insts_b, 26, 22, 4, ())
+        bin_b = KernelBinary(
+            arch="applegpu_g16s",
+            text=b"\x00" * 26,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="bbb",
+            source_path="b.archive",
+            name="kern_b",
+        )
+        ks_b = analyze_kernel_stats(bin_b, result=res_b, cfg=build_cfg(res_b))
+
+        agg = aggregate_scope_stats([ks_a.kernel, ks_b.kernel], label="corpus")
+        self.assertEqual(agg.decoded_instructions, 7)
+        self.assertEqual(agg.unknown_spans, 1)
+        self.assertEqual(agg.decoded_bytes, 50)
+        self.assertEqual(agg.unknown_bytes, 4)
+        self.assertEqual(agg.total_bytes, 54)
+        self.assertEqual(agg.subop_counts()["f32_alu/fadd32"], 2)
+        self.assertEqual(agg.mix.mma, 1)
+        self.assertEqual(agg.mix.fp_alu, 2)
+
+        table = format_stats_table([ks_a, ks_b], group="subop", top=3)
+        self.assertIn("KERNEL INSTRUCTION TABLE (2 kernels):", table)
+        self.assertIn("a.archive:kern_a", table)
+        self.assertIn("b.archive:kern_b", table)
+        self.assertIn("TOTAL", table)
+        self.assertIn("AGGREGATE INSTRUCTION COUNTS (2 kernels):", table)
+        self.assertIn("BY SUBOP:", table)
+
+        table_no_agg = format_stats_table([ks_a, ks_b], include_aggregate=False)
+        self.assertNotIn("AGGREGATE INSTRUCTION COUNTS", table_no_agg)
+
+        empty_table = format_stats_table([])
+        self.assertIn("0 kernels", empty_table)
+
+        csv_text = format_stats_csv([ks_a, ks_b])
+        rows = list(csv.DictReader(io.StringIO(csv_text)))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["label"], "kern_a")
+        self.assertEqual(rows[0]["insts"], "4")
+        self.assertEqual(rows[0]["mem"], "1")
+        self.assertEqual(rows[1]["label"], "kern_b")
+        self.assertEqual(rows[1]["unknown_spans"], "1")
+        self.assertEqual(rows[1]["mma"], "1")
+
+        corpus_dict = json.loads(json.dumps(corpus_stats_to_dict([ks_a, ks_b])))
+        self.assertEqual(corpus_dict["kernel_count"], 2)
+        self.assertEqual(corpus_dict["aggregate"]["decoded_instructions"], 7)
+        self.assertEqual(len(corpus_dict["kernels"]), 2)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """CLI tests for disasm --dataflow, --dot, --json, --summary, and .metal input handling."""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -588,14 +589,61 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["kernel"]["decoded_instructions"], 5)
         self.assertEqual(payload["kernel"]["subop_counts"]["f32_alu/fmul32.imm"], 1)
 
-        # Multi-kernel stats --all-kernels --json
+        # Multi-kernel stats --all-kernels --json includes aggregate
         buf_all = io.StringIO()
         with patch("agx_disasm.cli.extract_kernels", return_value=(binary, self._mock_binary())):
             with contextlib.redirect_stdout(buf_all):
                 rc = cli.main(["stats", "--all-kernels", "--json", "multi.archive"])
         self.assertEqual(rc, 0)
         multi_payload = json.loads(buf_all.getvalue())
+        self.assertEqual(multi_payload["kernel_count"], 2)
         self.assertEqual(len(multi_payload["kernels"]), 2)
+        self.assertEqual(multi_payload["aggregate"]["decoded_instructions"], 8)
+
+        # Multi-kernel stats --all-kernels --table and --no-aggregate
+        buf_tbl = io.StringIO()
+        with patch("agx_disasm.cli.extract_kernels", return_value=(binary, self._mock_binary())):
+            with contextlib.redirect_stdout(buf_tbl):
+                rc = cli.main(
+                    ["stats", "--all-kernels", "--table", "--group", "kind", "multi.archive"]
+                )
+        self.assertEqual(rc, 0)
+        self.assertIn("KERNEL INSTRUCTION TABLE (2 kernels):", buf_tbl.getvalue())
+        self.assertIn("AGGREGATE INSTRUCTION COUNTS (2 kernels):", buf_tbl.getvalue())
+
+        # Directory expansion with --glob and --csv
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            (tmp_dir / "k1.archive").write_bytes(b"a")
+            (tmp_dir / "k2.archive").write_bytes(b"b")
+            buf_csv = io.StringIO()
+            with patch(
+                "agx_disasm.cli.extract_kernel",
+                side_effect=[binary, self._mock_binary()],
+            ):
+                with contextlib.redirect_stdout(buf_csv):
+                    rc = cli.main(["stats", "--csv", "--glob", "*.archive", str(tmp_dir)])
+            self.assertEqual(rc, 0)
+            rows = list(csv.DictReader(io.StringIO(buf_csv.getvalue())))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["insts"], "5")
+            self.assertEqual(rows[1]["insts"], "3")
+
+            empty_dir = tmp_dir / "empty"
+            empty_dir.mkdir()
+            with self.assertRaises(ValueError):
+                cli.main(["stats", "--table", str(empty_dir)])
+
+        # Mutual exclusivity of --table, --csv, --json
+        stderr_buf = io.StringIO()
+        for bad_argv in (
+            ["stats", "--table", "--csv", "counts.archive"],
+            ["stats", "--csv", "--json", "counts.archive"],
+        ):
+            with contextlib.redirect_stderr(stderr_buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.main(bad_argv)
+            self.assertEqual(ctx.exception.code, 2)
 
         with self.assertRaises(ValueError):
             cli.main(["stats", "--top", "0", "counts.archive"])

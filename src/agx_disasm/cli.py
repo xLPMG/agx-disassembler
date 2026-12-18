@@ -43,9 +43,13 @@ from agx_disasm.scoreboard import (
     format_scoreboard,
 )
 from agx_disasm.stats import (
+    KernelStats,
     analyze_kernel_stats,
+    corpus_stats_to_dict,
     count_instructions,
     format_kernel_stats,
+    format_stats_csv,
+    format_stats_table,
     kernel_stats_to_dict,
 )
 
@@ -611,30 +615,114 @@ def _load_single_binary(
     return loaded
 
 
+def _expand_stats_inputs(raw_inputs: Sequence[str], glob_pattern: str) -> Tuple[bool, List[str]]:
+    expanded: List[str] = []
+    saw_dir = False
+    for item in raw_inputs:
+        path = Path(item)
+        if path.is_dir():
+            saw_dir = True
+            matches = sorted(path.glob(glob_pattern))
+            files: List[str] = []
+            for match in matches:
+                if match.is_file():
+                    files.append(str(match))
+            if not files:
+                raise ValueError(
+                    f"No files matching {glob_pattern!r} in directory {str(path)!r}"
+                )
+            expanded.extend(files)
+        else:
+            expanded.append(item)
+    return (saw_dir or len(expanded) > 1, expanded)
+
+
+def _load_binaries_from_path(
+    input_path: str,
+    arch: Optional[str],
+    kernel: Optional[str],
+    all_kernels: bool,
+    entries: Optional[Sequence[str]],
+    msl: str,
+) -> Tuple[bool, Tuple[KernelBinary, ...]]:
+    with _resolve_input_archive(input_path, entries=entries, msl=msl) as (
+        archive_path,
+        was_compiled,
+    ):
+        if all_kernels:
+            is_multi = True
+            loaded = extract_kernels(archive_path, arch=arch)
+        elif kernel is not None:
+            is_multi = False
+            loaded = (extract_kernel(archive_path, arch=arch, kernel=kernel),)
+        else:
+            is_multi = False
+            loaded = (extract_kernel(archive_path, arch=arch),)
+
+    if was_compiled:
+        rewritten: List[KernelBinary] = []
+        for binary in loaded:
+            rewritten.append(replace(binary, source_path=input_path))
+        return (is_multi, tuple(rewritten))
+    return (is_multi, loaded)
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     if args.top is not None and args.top <= 0:
         raise ValueError(f"--top must be a positive integer, got {args.top}")
-    is_multi, binaries = _load_binaries(args)
-    all_stats = []
-    for binary in binaries:
-        all_stats.append(analyze_kernel_stats(binary))
+
+    multi_input, input_paths = _expand_stats_inputs(args.inputs, args.glob)
+    entries: Optional[List[str]] = getattr(args, "entry", None)
+    msl: str = getattr(args, "msl", "4.0")
+
+    all_binaries: List[KernelBinary] = []
+    all_stats: List[KernelStats] = []
+    is_multi = multi_input or args.all_kernels
+    for path_str in input_paths:
+        _src_multi, binaries = _load_binaries_from_path(
+            path_str,
+            arch=args.arch,
+            kernel=args.kernel,
+            all_kernels=args.all_kernels,
+            entries=entries,
+            msl=msl,
+        )
+        for binary in binaries:
+            all_binaries.append(binary)
+            all_stats.append(analyze_kernel_stats(binary))
+
+    if args.csv:
+        print(format_stats_csv(all_stats))
+        return 0
 
     if args.json:
         if is_multi:
-            payload: Dict[str, object] = {
-                "source_path": args.archive,
-                "kernels": [kernel_stats_to_dict(ks) for ks in all_stats],
-            }
+            payload = corpus_stats_to_dict(all_stats)
+            if len(input_paths) == 1:
+                payload["source_path"] = input_paths[0]
+            else:
+                payload["sources"] = input_paths
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
             print(json.dumps(kernel_stats_to_dict(all_stats[0]), indent=2, sort_keys=True))
+        return 0
+
+    if args.table:
+        print(
+            format_stats_table(
+                all_stats,
+                group=args.group,
+                top=args.top,
+                include_aggregate=not args.no_aggregate,
+            )
+        )
         return 0
 
     for idx, kstats in enumerate(all_stats):
         if is_multi:
             if idx > 0:
                 print()
-            print(f"=== kernel [{binaries[idx].kernel_index}] {kstats.label} ===")
+            print(f"=== kernel [{all_binaries[idx].kernel_index}] {kstats.label} ===")
         print(
             format_kernel_stats(
                 kstats,
@@ -795,14 +883,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     stats_parser = subparsers.add_parser(
         "stats",
-        help="Count instructions and bytes by kind, mnemonic, and subop (kernel-wide and per-loop).",
+        help=(
+            "Count instructions and bytes by kind, mnemonic, and subop "
+            "(single kernel, multi-kernel, or corpus directory)."
+        ),
     )
     stats_parser.add_argument(
-        "archive",
+        "inputs",
+        nargs="+",
         metavar="INPUT",
-        help="Path to .archive, .metallib, or .metal file.",
+        help="Path(s) to .archive, .metallib, .metal files, or directories.",
     )
     stats_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice name.")
+    stats_parser.add_argument(
+        "--glob",
+        default="*.archive",
+        help="Glob pattern used when an INPUT is a directory (default: *.archive).",
+    )
     _add_kernel_selection_args(stats_parser)
     _add_metal_compile_args(stats_parser)
     stats_parser.add_argument(
@@ -822,7 +919,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Limit each histogram table to the top N entries.",
     )
-    stats_parser.add_argument("--json", action="store_true", help="Emit instruction stats as JSON.")
+    stats_parser.add_argument(
+        "--no-aggregate",
+        action="store_true",
+        help="With --table, omit the aggregate opcode histogram below the per-kernel table.",
+    )
+    stats_fmt_group = stats_parser.add_mutually_exclusive_group()
+    stats_fmt_group.add_argument(
+        "--table",
+        action="store_true",
+        help="Emit a compact multi-kernel / corpus summary table with aggregate totals.",
+    )
+    stats_fmt_group.add_argument(
+        "--csv",
+        action="store_true",
+        help="Emit per-kernel instruction counts as CSV.",
+    )
+    stats_fmt_group.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit instruction stats as JSON.",
+    )
     stats_parser.set_defaults(func=_cmd_stats)
 
     diff_parser = subparsers.add_parser(

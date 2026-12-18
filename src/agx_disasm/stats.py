@@ -1,6 +1,8 @@
 """Static instruction counting, histograms, and mix ratios for AGX compute kernels."""
 
+import csv
 from dataclasses import dataclass
+import io
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 from agx_disasm.cfg import CFG, build_cfg
@@ -580,4 +582,299 @@ def kernel_stats_to_dict(stats: KernelStats) -> Dict[str, object]:
         "sha256": stats.sha256,
         "kernel": _scope_stats_to_dict(stats.kernel),
         "loops": loops_list,
+    }
+
+
+def _merge_opcode_counts(
+    counts: Dict[str, int],
+    byte_totals: Dict[str, int],
+    rows: Tuple[OpcodeCount, ...],
+) -> None:
+    for row in rows:
+        if row.name in counts:
+            counts[row.name] += row.count
+            byte_totals[row.name] += row.bytes
+        else:
+            counts[row.name] = row.count
+            byte_totals[row.name] = row.bytes
+
+
+def aggregate_scope_stats(
+    scopes: Sequence[ScopeStats],
+    label: str = "total",
+) -> ScopeStats:
+    """Aggregate multiple :class:`ScopeStats` into one combined summary.
+
+    Args:
+        scopes: Sequence of ``ScopeStats`` objects to combine.
+        label: Label assigned to the aggregated ``ScopeStats``.
+
+    Returns:
+        Combined :class:`ScopeStats` with recomputed percentages and mix ratios.
+    """
+    decoded_insts = 0
+    unknown_spans = 0
+    decoded_bytes = 0
+    unknown_bytes = 0
+
+    kind_counts: Dict[str, int] = {}
+    kind_bytes: Dict[str, int] = {}
+    mnem_counts: Dict[str, int] = {}
+    mnem_bytes: Dict[str, int] = {}
+    sub_counts: Dict[str, int] = {}
+    sub_bytes: Dict[str, int] = {}
+
+    mma = 0
+    fp_alu = 0
+    int_alu = 0
+    mov_sr = 0
+    mem = 0
+    ctrl = 0
+    other = 0
+
+    for scope in scopes:
+        decoded_insts += scope.decoded_instructions
+        unknown_spans += scope.unknown_spans
+        decoded_bytes += scope.decoded_bytes
+        unknown_bytes += scope.unknown_bytes
+        _merge_opcode_counts(kind_counts, kind_bytes, scope.by_kind)
+        _merge_opcode_counts(mnem_counts, mnem_bytes, scope.by_mnemonic)
+        _merge_opcode_counts(sub_counts, sub_bytes, scope.by_subop)
+        mma += scope.mix.mma
+        fp_alu += scope.mix.fp_alu
+        int_alu += scope.mix.int_alu
+        mov_sr += scope.mix.mov_sr
+        mem += scope.mix.mem
+        ctrl += scope.mix.ctrl
+        other += scope.mix.other
+
+    alu_mma_to_mem: Optional[float] = None
+    fp_mma_to_mem: Optional[float] = None
+    if mem > 0:
+        alu_mma_to_mem = (mma + fp_alu + int_alu) / mem
+        fp_mma_to_mem = (mma + fp_alu) / mem
+
+    mix = MixSummary(
+        mma=mma,
+        fp_alu=fp_alu,
+        int_alu=int_alu,
+        mov_sr=mov_sr,
+        mem=mem,
+        ctrl=ctrl,
+        other=other,
+        alu_mma_to_mem=alu_mma_to_mem,
+        fp_mma_to_mem=fp_mma_to_mem,
+    )
+
+    return ScopeStats(
+        label=label,
+        decoded_instructions=decoded_insts,
+        unknown_spans=unknown_spans,
+        total_bytes=decoded_bytes + unknown_bytes,
+        decoded_bytes=decoded_bytes,
+        unknown_bytes=unknown_bytes,
+        by_kind=_build_histogram(kind_counts, kind_bytes, decoded_insts, decoded_bytes),
+        by_mnemonic=_build_histogram(mnem_counts, mnem_bytes, decoded_insts, decoded_bytes),
+        by_subop=_build_histogram(sub_counts, sub_bytes, decoded_insts, decoded_bytes),
+        mix=mix,
+    )
+
+
+def _coverage_pct(scope: ScopeStats) -> float:
+    if scope.total_bytes == 0:
+        return 100.0
+    return (100.0 * scope.decoded_bytes) / scope.total_bytes
+
+
+def format_stats_table(
+    stats_list: Sequence[KernelStats],
+    group: GroupBy = "all",
+    top: Optional[int] = None,
+    include_aggregate: bool = True,
+) -> str:
+    """Format a compact multi-kernel / corpus summary table with optional aggregate histograms.
+
+    Args:
+        stats_list: Ordered sequence of ``KernelStats`` entries.
+        group: Histogram granularity for the aggregate section.
+        top: Optional positive cap on rows per aggregate histogram table.
+        include_aggregate: When True, append an aggregate histogram across all kernels.
+
+    Returns:
+        Multi-line aligned table report.
+
+    Raises:
+        ValueError: If ``group`` is invalid or ``top`` is non-positive.
+    """
+    if group not in ("all", "kind", "mnemonic", "subop"):
+        raise ValueError(f"Unsupported group {group!r} (expected all, kind, mnemonic, or subop)")
+    if top is not None and top <= 0:
+        raise ValueError(f"top must be a positive integer, got {top}")
+
+    if not stats_list:
+        return "KERNEL INSTRUCTION TABLE (0 kernels): none"
+
+    row_labels: List[str] = []
+    distinct_sources = set()
+    for ks in stats_list:
+        distinct_sources.add(ks.source_path)
+    multi_source = len(distinct_sources) > 1
+
+    for ks in stats_list:
+        if multi_source:
+            row_labels.append(f"{ks.source_path}:{ks.label}")
+        else:
+            row_labels.append(ks.label)
+
+    w_lbl = len("Kernel")
+    for lbl in row_labels:
+        if len(lbl) > w_lbl:
+            w_lbl = len(lbl)
+    w_lbl = max(w_lbl, len("TOTAL")) + 2
+
+    w_arch = len("Arch")
+    for ks in stats_list:
+        if len(ks.arch) > w_arch:
+            w_arch = len(ks.arch)
+    w_arch += 2
+
+    header = (
+        f"{'Kernel':<{w_lbl}}{'Arch':<{w_arch}}"
+        f"{'Insts':>6}  {'Bytes':>6}  {'Loops':>5}  "
+        f"{'ALU':>5}  {'MEM':>5}  {'MMA':>5}  {'BR':>4}  {'SYNC':>4}  {'UnkSp':>5}  {'Cov%':>6}"
+    )
+    rule = "-" * len(header)
+    lines: List[str] = [
+        f"KERNEL INSTRUCTION TABLE ({len(stats_list)} kernels):",
+        header,
+        rule,
+    ]
+
+    total_loops = 0
+    for lbl, ks in zip(row_labels, stats_list):
+        kc = ks.kernel.kind_counts()
+        alu_n = kc["alu"] if "alu" in kc else 0
+        mem_n = kc["mem"] if "mem" in kc else 0
+        mma_n = kc["mma"] if "mma" in kc else 0
+        br_n = kc["branch"] if "branch" in kc else 0
+        sync_n = kc["sync"] if "sync" in kc else 0
+        total_loops += len(ks.loops)
+        lines.append(
+            f"{lbl:<{w_lbl}}{ks.arch:<{w_arch}}"
+            f"{ks.kernel.decoded_instructions:>6d}  {ks.kernel.total_bytes:>6d}  {len(ks.loops):>5d}  "
+            f"{alu_n:>5d}  {mem_n:>5d}  {mma_n:>5d}  {br_n:>4d}  {sync_n:>4d}  "
+            f"{ks.kernel.unknown_spans:>5d}  {_coverage_pct(ks.kernel):>5.1f}%"
+        )
+
+    agg = aggregate_scope_stats([ks.kernel for ks in stats_list], label="aggregate")
+    agg_kc = agg.kind_counts()
+    agg_alu = agg_kc["alu"] if "alu" in agg_kc else 0
+    agg_mem = agg_kc["mem"] if "mem" in agg_kc else 0
+    agg_mma = agg_kc["mma"] if "mma" in agg_kc else 0
+    agg_br = agg_kc["branch"] if "branch" in agg_kc else 0
+    agg_sync = agg_kc["sync"] if "sync" in agg_kc else 0
+
+    lines.append(rule)
+    lines.append(
+        f"{'TOTAL':<{w_lbl}}{'':<{w_arch}}"
+        f"{agg.decoded_instructions:>6d}  {agg.total_bytes:>6d}  {total_loops:>5d}  "
+        f"{agg_alu:>5d}  {agg_mem:>5d}  {agg_mma:>5d}  {agg_br:>4d}  {agg_sync:>4d}  "
+        f"{agg.unknown_spans:>5d}  {_coverage_pct(agg):>5.1f}%"
+    )
+
+    if include_aggregate:
+        lines.append("")
+        lines.append(f"AGGREGATE INSTRUCTION COUNTS ({len(stats_list)} kernels):")
+        lines.append(format_scope_stats(agg, group=group, top=top, indent="  "))
+
+    return "\n".join(lines)
+
+
+def format_stats_csv(stats_list: Sequence[KernelStats]) -> str:
+    """Format per-kernel instruction counts as RFC 4180 CSV text.
+
+    Args:
+        stats_list: Ordered sequence of ``KernelStats`` entries.
+
+    Returns:
+        CSV string with header row and one row per kernel.
+    """
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "source_path",
+            "label",
+            "arch",
+            "insts",
+            "unknown_spans",
+            "total_bytes",
+            "decoded_bytes",
+            "unknown_bytes",
+            "coverage_pct",
+            "loops",
+            "alu",
+            "mem",
+            "mma",
+            "branch",
+            "sync",
+            "stop",
+            "other",
+            "mix_mma",
+            "mix_fp_alu",
+            "mix_int_alu",
+            "mix_mov_sr",
+            "mix_mem",
+            "mix_ctrl",
+            "mix_other",
+        ]
+    )
+    for ks in stats_list:
+        sc = ks.kernel
+        kc = sc.kind_counts()
+        writer.writerow(
+            [
+                ks.source_path,
+                ks.label,
+                ks.arch,
+                sc.decoded_instructions,
+                sc.unknown_spans,
+                sc.total_bytes,
+                sc.decoded_bytes,
+                sc.unknown_bytes,
+                f"{_coverage_pct(sc):.2f}",
+                len(ks.loops),
+                kc["alu"] if "alu" in kc else 0,
+                kc["mem"] if "mem" in kc else 0,
+                kc["mma"] if "mma" in kc else 0,
+                kc["branch"] if "branch" in kc else 0,
+                kc["sync"] if "sync" in kc else 0,
+                kc["stop"] if "stop" in kc else 0,
+                kc["other"] if "other" in kc else 0,
+                sc.mix.mma,
+                sc.mix.fp_alu,
+                sc.mix.int_alu,
+                sc.mix.mov_sr,
+                sc.mix.mem,
+                sc.mix.ctrl,
+                sc.mix.other,
+            ]
+        )
+    return buf.getvalue().rstrip("\n")
+
+
+def corpus_stats_to_dict(stats_list: Sequence[KernelStats]) -> Dict[str, object]:
+    """Serialize a multi-kernel or corpus collection of stats to a JSON-compatible dictionary.
+
+    Args:
+        stats_list: Ordered sequence of ``KernelStats`` entries.
+
+    Returns:
+        Dictionary containing ``kernel_count``, ``aggregate``, and ``kernels``.
+    """
+    agg = aggregate_scope_stats([ks.kernel for ks in stats_list], label="aggregate")
+    return {
+        "kernel_count": len(stats_list),
+        "aggregate": _scope_stats_to_dict(agg),
+        "kernels": [kernel_stats_to_dict(ks) for ks in stats_list],
     }

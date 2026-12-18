@@ -44,11 +44,13 @@ def main() -> int:
     prefix_counts: Counter[str] = Counter()
     total_scanned = 0
     total_decoded = 0
+    total_insts = 0
+    total_unknown_spans = 0
     total_bad_branches = 0
 
     header = (
-        f"{'file':<36s} {'arch':<14s} {'bytes':>6s} {'dec':>6s} {'unk':>6s} "
-        f"{'cov%':>6s} {'blk':>4s} {'loop':>4s} {'bad_br':>6s}"
+        f"{'file':<36s} {'arch':<14s} {'insts':>6s} {'unk_sp':>6s} {'bytes':>6s} {'dec':>6s} "
+        f"{'unk':>6s} {'cov%':>6s} {'blk':>4s} {'loop':>4s} {'bad_br':>6s}"
     )
     if not args.summary:
         print(header)
@@ -62,6 +64,8 @@ def main() -> int:
         cfg = build_cfg(result)
         total_scanned += result.total_bytes
         total_decoded += result.decoded_bytes
+        total_insts += result.decoded_instruction_count
+        total_unknown_spans += result.unknown_span_count
         total_bad_branches += len(result.invalid_branch_targets)
 
         for inst in result.instructions:
@@ -73,10 +77,12 @@ def main() -> int:
         if not args.summary:
             if args.max_rows == 0 or shown_rows < args.max_rows:
                 print(
-                    f"{archive_path.name:<36s} {result.arch:<14s} {result.total_bytes:>6d} "
-                    f"{result.decoded_bytes:>6d} {result.unknown_bytes:>6d} "
-                    f"{result.coverage_pct:>5.1f}% {len(cfg.blocks):>4d} "
-                    f"{len(cfg.loops):>4d} {len(result.invalid_branch_targets):>6d}"
+                    f"{archive_path.name:<36s} {result.arch:<14s} "
+                    f"{result.decoded_instruction_count:>6d} {result.unknown_span_count:>6d} "
+                    f"{result.total_bytes:>6d} {result.decoded_bytes:>6d} "
+                    f"{result.unknown_bytes:>6d} {result.coverage_pct:>5.1f}% "
+                    f"{len(cfg.blocks):>4d} {len(cfg.loops):>4d} "
+                    f"{len(result.invalid_branch_targets):>6d}"
                 )
                 shown_rows += 1
             else:
@@ -88,7 +94,8 @@ def main() -> int:
             print(f"... ({omitted_rows} more rows omitted; pass --max-rows 0 to show all)")
         print("-" * len(header))
     print(
-        f"Total archives={len(archives)} bytes={total_scanned} decoded={total_decoded} "
+        f"Total archives={len(archives)} insts={total_insts} unk_spans={total_unknown_spans} "
+        f"bytes={total_scanned} decoded={total_decoded} "
         f"unknown={total_scanned - total_decoded} coverage={overall_pct:.1f}% "
         f"bad_br={total_bad_branches}"
     )
