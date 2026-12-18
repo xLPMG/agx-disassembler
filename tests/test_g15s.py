@@ -507,6 +507,82 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[15].operands, "r1l, dispatch_tptg.y")
         self.assertEqual(insts[16].operands, "r2l, dispatch_tptg.z")
 
+    def test_icmp_and_exec_icmp_conditions(self) -> None:
+        # Verified vectors from probes.conditions (applegpu_g15s).
+        stream = (
+            "0a0d2380060087020000"  # icmp ieq p0, u6, 0x0
+            "0a03230d060007020000"  # icmp ieq p0, r1, u6
+            "0a833305060007c00000"  # icmp ieq p0, r1, r2 (byte 2 0x33)
+            "0a832385060007c00000"  # icmp ieq p0, r1, r2 (b3 high bit set, GPR not imm)
+            "0a83228505c0"          # icmp ult p0, r1, r2
+            "0a83228504c0"          # icmp ugt p0, r1, r2
+            "0a83228507c0"          # icmp slt p0, r1, r2
+            "0a83228506c0"          # icmp sgt p0, r1, r2
+            "1a0d22808702"          # icmp sge p0, u6, 0x0 (b0 bit 4 invert)
+            "0a03220d0502"          # icmp ult p0, r1, u6 (6B uniform s1)
+            "0a83228415c2"          # icmp ult p0, r1, 0x5 (imm8 lsb in byte 4 bit 4)
+            "0a033b80060007c20000"  # icmp ieq p0, r1, 0x80 (imm8 msb in byte 2 bit 4)
+            "0a033bfe060017c20000"  # icmp ieq p0, r1, 0xff
+            "0a82228215c0"          # icmp ult p0, r1l, r1h (16-bit half-reg s1)
+            "0a832385060000c00000"  # icmp feq p0, r1, r2
+            "1a832385060000c00000"  # icmp fne p0, r1, r2
+            "0a83228503c0"          # icmp flt p0, r1, r2
+            "1a832385060003c00000"  # icmp fnle p0, r1, r2
+            "0a83228502c0"          # icmp fgt p0, r1, r2
+            "1a832385060002c00000"  # icmp fnge p0, r1, r2
+            "0a0c2381060080020000"  # unverified uniform bool form (kept raw)
+            "6a08238006001c020000"  # unverified b0_hi=6 / cmp_byte=0x1c (kept raw)
+            "0f055401"              # if_icmp if
+            "0f055421"              # if_icmp if.not
+            "0f05541a"              # if_icmp loop_push
+            "0f05540d"              # unverified if_icmp mode (kept raw)
+            "8f045402"              # while_icmp while
+            "8f045422"              # while_icmp while.not
+            "0f040419"              # else_icmp (kept raw)
+            "0e000000"              # stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        got = [(inst.mnemonic, inst.subop, inst.operands) for inst in res.instructions]
+        expected = [
+            ("icmp", "ieq", "ieq p0, u6, 0x0"),
+            ("icmp", "ieq", "ieq p0, r1, u6"),
+            ("icmp", "ieq", "ieq p0, r1, r2"),
+            ("icmp", "ieq", "ieq p0, r1, r2"),
+            ("icmp", "ult", "ult p0, r1, r2"),
+            ("icmp", "ugt", "ugt p0, r1, r2"),
+            ("icmp", "slt", "slt p0, r1, r2"),
+            ("icmp", "sgt", "sgt p0, r1, r2"),
+            ("icmp", "sge", "sge p0, u6, 0x0"),
+            ("icmp", "ult", "ult p0, r1, u6"),
+            ("icmp", "ult", "ult p0, r1, 0x5"),
+            ("icmp", "ieq", "ieq p0, r1, 0x80"),
+            ("icmp", "ieq", "ieq p0, r1, 0xff"),
+            ("icmp", "ult", "ult p0, r1l, r1h"),
+            ("icmp", "feq", "feq p0, r1, r2"),
+            ("icmp", "fne", "fne p0, r1, r2"),
+            ("icmp", "flt", "flt p0, r1, r2"),
+            ("icmp", "fnle", "fnle p0, r1, r2"),
+            ("icmp", "fgt", "fgt p0, r1, r2"),
+            ("icmp", "fnge", "fnge p0, r1, r2"),
+            ("icmp", "", "p0, u6l, 0x1"),
+            ("icmp", "", "p6, r4l, 0x1"),
+            ("if_icmp", "if", "if ctrl=0x15405"),
+            ("if_icmp", "if.not", "if.not ctrl=0x215405"),
+            ("if_icmp", "loop_push", "loop_push ctrl=0x1a5405"),
+            ("if_icmp", "", "ctrl=0xd5405"),
+            ("while_icmp", "while", "while ctrl=0x25404"),
+            ("while_icmp", "while.not", "while.not ctrl=0x225404"),
+            ("else_icmp", "", "ctrl=0x190404"),
+            ("stop", "", ""),
+        ]
+        self.assertEqual(got, expected)
+        self.assertEqual(res.instructions[11].immediates[0].value, 0x80)
+        self.assertEqual(res.instructions[12].immediates[0].value, 0xFF)
+        self.assertEqual(res.instructions[9].reads[1].file, "u")
+        self.assertEqual(res.instructions[9].reads[1].index, 6)
+        self.assertEqual(res.instructions[13].reads[1].half, "h")
+
 
 if __name__ == "__main__":
     unittest.main()

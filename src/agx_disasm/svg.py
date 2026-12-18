@@ -65,6 +65,7 @@ class _EdgeSpec:
     src: int
     dst: int
     is_back_edge: bool
+    label: str = ""
 
 
 def _block_lines(
@@ -226,10 +227,15 @@ def _fmt_num(value: float) -> str:
     return f"{value:.1f}"
 
 
+def _edge_pill_width(label: str) -> float:
+    return len(label) * 6.4 + 10.0
+
+
 def _build_layout(
     cfg: CFG,
     df: Optional[DataflowResult],
     sb: Optional["ScoreboardResult"],
+    uniform_labels: Optional[Dict[int, str]] = None,
 ) -> Tuple[
     Dict[int, _NodeLayout],
     List[_ClusterBox],
@@ -280,31 +286,42 @@ def _build_layout(
         if total_w > max_layer_width:
             max_layer_width = total_w
 
-    # Collect edges and count dedicated side lanes.
+    # Collect edges and count dedicated side lanes (plus label widths).
     edges: List[_EdgeSpec] = []
     back_edge_count = 0
     skip_edge_count = 0
+    max_back_label_w = 0.0
+    max_skip_label_w = 0.0
     for start in sorted_starts:
         block = cfg.blocks[start]
         for succ in block.successors:
             if succ not in cfg.blocks:
                 continue
             is_back = (start, succ) in back_edge_pairs
-            edges.append(_EdgeSpec(src=start, dst=succ, is_back_edge=is_back))
+            lbl = cfg.edge_label(start, succ, uniform_labels=uniform_labels)
+            edges.append(_EdgeSpec(src=start, dst=succ, is_back_edge=is_back, label=lbl))
             if is_back:
                 back_edge_count += 1
+                if lbl:
+                    w = _edge_pill_width(lbl) + 8.0
+                    if w > max_back_label_w:
+                        max_back_label_w = w
             elif layers[succ] != layers[start] + 1:
                 skip_edge_count += 1
+                if lbl:
+                    w = _edge_pill_width(lbl) + 8.0
+                    if w > max_skip_label_w:
+                        max_skip_label_w = w
 
-    # Reserve horizontal space for loop cluster borders and side-routed edges.
+    # Reserve horizontal space for loop cluster borders, side-routed edges, and edge labels.
     cluster_depth = _compute_max_cluster_depth(cfg.loops)
     cluster_pad_total = cluster_depth * _CLUSTER_PAD
     left_lanes_width = 0.0
     if back_edge_count > 0:
-        left_lanes_width = _LANE_MARGIN + back_edge_count * _LANE_STEP
+        left_lanes_width = _LANE_MARGIN + back_edge_count * _LANE_STEP + max_back_label_w
     right_lanes_width = 0.0
     if skip_edge_count > 0:
-        right_lanes_width = _LANE_MARGIN + skip_edge_count * _LANE_STEP
+        right_lanes_width = _LANE_MARGIN + skip_edge_count * _LANE_STEP + max_skip_label_w
 
     origin_x = _OUTER_PAD_X + left_lanes_width + cluster_pad_total
     nodes: Dict[int, _NodeLayout] = {}
@@ -535,9 +552,10 @@ def _render_edge_path(
     skip_lane_idx: int,
     port_out_offset: float,
     port_in_offset: float,
-) -> str:
+) -> Tuple[str, Optional[Tuple[float, float, str, bool]]]:
     src = nodes[edge.src]
     dst = nodes[edge.dst]
+    label_info: Optional[Tuple[float, float, str, bool]] = None
 
     if edge.is_back_edge:
         lane_x = graph_left - _LANE_MARGIN - back_lane_idx * _LANE_STEP
@@ -566,10 +584,14 @@ def _render_edge_path(
                 f"Q {_fmt_num(lane_x)} {_fmt_num(y_end)} {_fmt_num(lane_x + 8.0)} {_fmt_num(y_end)} "
                 f"L {_fmt_num(dst.x - 2.0)} {_fmt_num(y_end)}"
             )
-        return (
+        if edge.label:
+            pill_w = _edge_pill_width(edge.label)
+            label_info = (lane_x - pill_w * 0.5 - 6.0, (y_start + y_end) * 0.5, edge.label, True)
+        svg_path = (
             f'  <path d="{d}" fill="none" stroke="#dc2626" stroke-width="2.2" '
             'marker-end="url(#arrow-back)"/>'
         )
+        return (svg_path, label_info)
 
     if dst.layer == src.layer + 1:
         x1 = src.x + src.width * 0.5 + port_out_offset
@@ -586,10 +608,13 @@ def _render_edge_path(
                 f"{_fmt_num(x2)} {_fmt_num(mid_y)}, "
                 f"{_fmt_num(x2)} {_fmt_num(y2)}"
             )
-        return (
+        if edge.label:
+            label_info = ((x1 + x2) * 0.5, mid_y, edge.label, False)
+        svg_path = (
             f'  <path d="{d}" fill="none" stroke="#475569" stroke-width="1.5" '
             'marker-end="url(#arrow-normal)"/>'
         )
+        return (svg_path, label_info)
 
     # Forward skip (or same-layer forward edge): route cleanly along the right side.
     lane_x = graph_right + _LANE_MARGIN + skip_lane_idx * _LANE_STEP
@@ -615,10 +640,14 @@ def _render_edge_path(
             f"Q {_fmt_num(lane_x)} {_fmt_num(y2)} {_fmt_num(lane_x - 8.0)} {_fmt_num(y2)} "
             f"L {_fmt_num(x2)} {_fmt_num(y2)}"
         )
-    return (
+    if edge.label:
+        pill_w = _edge_pill_width(edge.label)
+        label_info = (lane_x + pill_w * 0.5 + 6.0, (y1 + y2) * 0.5, edge.label, False)
+    svg_path = (
         f'  <path d="{d}" fill="none" stroke="#475569" stroke-width="1.5" '
         'marker-end="url(#arrow-normal)"/>'
     )
+    return (svg_path, label_info)
 
 
 def format_cfg_svg(
@@ -626,13 +655,14 @@ def format_cfg_svg(
     df: Optional[DataflowResult] = None,
     sb: Optional["ScoreboardResult"] = None,
     title: Optional[str] = None,
+    uniform_labels: Optional[Dict[int, str]] = None,
 ) -> str:
     """Render the CFG (and optional dataflow/scoreboard annotations) as standalone SVG.
 
     Uses a pure-Python layered DAG layout with zero external dependencies (no Graphviz
     required). Back-edges (including self-loops) are routed in bold red along the left
     margin, forward skip edges along the right margin, and natural loops are enclosed in
-    dashed blue cluster boxes.
+    dashed blue cluster boxes. Verified branch conditions are rendered on edges.
 
     Args:
         cfg: Control-flow graph to render.
@@ -640,12 +670,13 @@ def format_cfg_svg(
         sb: Optional scoreboard result used to annotate stall metrics and highlight
             blocks with high stalls.
         title: Optional title drawn at the top of the SVG canvas.
+        uniform_labels: Optional mapping from 32-bit uniform register index to binding name.
 
     Returns:
         Standalone valid SVG XML document string.
     """
     nodes, clusters, edges, graph_left, graph_right, content_bottom, total_width = _build_layout(
-        cfg, df, sb
+        cfg, df, sb, uniform_labels=uniform_labels
     )
 
     y_offset = _TITLE_HEIGHT if title else 0.0
@@ -753,6 +784,7 @@ def format_cfg_svg(
 
     back_lane_idx = 0
     skip_lane_idx = 0
+    edge_labels: List[Tuple[float, float, str, bool]] = []
     # Draw normal edges first, then back-edges on top so red loops stay crisp.
     for edge in edges:
         if edge.is_back_edge:
@@ -764,34 +796,53 @@ def format_cfg_svg(
         key = (edge.src, edge.dst)
         port_out = out_offset_map[key] if key in out_offset_map else 0.0
         port_in = in_offset_map[key] if key in in_offset_map else 0.0
-        lines.append(
-            _render_edge_path(
-                edge,
-                nodes,
-                graph_left,
-                graph_right,
-                0,
-                lane_for_edge,
-                port_out,
-                port_in,
-            )
+        svg_path, label_info = _render_edge_path(
+            edge,
+            nodes,
+            graph_left,
+            graph_right,
+            0,
+            lane_for_edge,
+            port_out,
+            port_in,
         )
+        lines.append(svg_path)
+        if label_info is not None:
+            edge_labels.append(label_info)
     for edge in edges:
         if not edge.is_back_edge:
             continue
-        lines.append(
-            _render_edge_path(
-                edge,
-                nodes,
-                graph_left,
-                graph_right,
-                back_lane_idx,
-                0,
-                0.0,
-                0.0,
-            )
+        svg_path, label_info = _render_edge_path(
+            edge,
+            nodes,
+            graph_left,
+            graph_right,
+            back_lane_idx,
+            0,
+            0.0,
+            0.0,
         )
+        lines.append(svg_path)
+        if label_info is not None:
+            edge_labels.append(label_info)
         back_lane_idx += 1
+
+    # 2b. Edge condition pill labels (drawn over edges/clusters, under block cards).
+    for cx, cy, lbl_text, is_back in edge_labels:
+        pill_w = _edge_pill_width(lbl_text)
+        pill_h = 16.0
+        stroke = "#fca5a5" if is_back else "#cbd5e1"
+        text_color = "#b91c1c" if is_back else "#334155"
+        bg_color = "#fef2f2" if is_back else "#f8fafc"
+        lines.append(
+            f'  <rect x="{_fmt_num(cx - pill_w * 0.5)}" y="{_fmt_num(cy - pill_h * 0.5)}" '
+            f'width="{_fmt_num(pill_w)}" height="{_fmt_num(pill_h)}" '
+            f'rx="4" ry="4" fill="{bg_color}" stroke="{stroke}" stroke-width="0.9"/>'
+        )
+        lines.append(
+            f'  <text x="{_fmt_num(cx)}" y="{_fmt_num(cy + 3.4)}" text-anchor="middle" '
+            f'font-size="9.8" font-weight="bold" fill="{text_color}">{escape(lbl_text)}</text>'
+        )
 
     # 3. Basic block nodes.
     for start in sorted(nodes.keys()):

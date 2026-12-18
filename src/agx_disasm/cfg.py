@@ -1,10 +1,101 @@
 """Basic-block construction, dominators, and natural loop detection."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
 from agx_disasm.decoder import DecodeResult, Instruction, format_instruction
+
+_ICMP_NEGATE: Dict[str, str] = {
+    "ieq": "ine",
+    "ine": "ieq",
+    "ult": "uge",
+    "uge": "ult",
+    "ugt": "ule",
+    "ule": "ugt",
+    "slt": "sge",
+    "sge": "slt",
+    "sgt": "sle",
+    "sle": "sgt",
+    "feq": "fne",
+    "fne": "feq",
+    "fle": "fnle",
+    "fnle": "fle",
+    "fge": "fnge",
+    "fnge": "fge",
+}
+
+_ICMP_SYMBOL: Dict[str, Tuple[str, bool]] = {
+    "ieq": ("==", False),
+    "ine": ("!=", False),
+    "ult": ("<u", False),
+    "uge": (">=u", False),
+    "ugt": (">u", False),
+    "ule": ("<=u", False),
+    "slt": ("<s", False),
+    "sge": (">=s", False),
+    "sgt": (">s", False),
+    "sle": ("<=s", False),
+    "feq": ("==", False),
+    "fne": ("!=", False),
+    "flt": ("<", False),
+    "fgt": (">", False),
+    "fle": ("<=", False),
+    "fge": (">=", False),
+    "fnle": ("<=", True),
+    "fnge": (">=", True),
+}
+
+_FLOAT_ICMP_OPS = frozenset({"feq", "fne", "flt", "fgt", "fle", "fge", "fnle", "fnge"})
+
+
+@dataclass(frozen=True)
+class EdgeCondition:
+    """Verified branch condition guarding a CFG edge.
+
+    Attributes:
+        lhs: Left operand text (e.g., ``"u6"`` or ``"r1"``).
+        rhs: Right operand text (e.g., ``"0x0"`` or ``"u6"``).
+        op: Verified comparison operator token (e.g., ``"=="``, ``"!="``, ``"<u"``).
+        negated: When ``True``, the condition is rendered as ``!(lhs op rhs)``.
+        lhs_uniform: Optional 32-bit uniform register index for ``lhs``.
+        rhs_uniform: Optional 32-bit uniform register index for ``rhs``.
+    """
+
+    lhs: str
+    rhs: str
+    op: str
+    negated: bool = False
+    lhs_uniform: Optional[int] = None
+    rhs_uniform: Optional[int] = None
+
+    def format(self, uniform_labels: Optional[Dict[int, str]] = None) -> str:
+        """Render the edge condition, substituting binding names when available.
+
+        Args:
+            uniform_labels: Optional mapping from 32-bit uniform index to MSL binding name.
+
+        Returns:
+            Human-readable condition string (e.g., ``"count == 0x0"``).
+        """
+        lhs_txt = self.lhs
+        if (
+            uniform_labels is not None
+            and self.lhs_uniform is not None
+            and self.lhs_uniform in uniform_labels
+        ):
+            lhs_txt = uniform_labels[self.lhs_uniform]
+        rhs_txt = self.rhs
+        if (
+            uniform_labels is not None
+            and self.rhs_uniform is not None
+            and self.rhs_uniform in uniform_labels
+        ):
+            rhs_txt = uniform_labels[self.rhs_uniform]
+        expr = f"{lhs_txt} {self.op} {rhs_txt}"
+        if self.negated:
+            return f"!({expr})"
+        return expr
 
 
 @dataclass(frozen=True)
@@ -67,11 +158,26 @@ class CFG:
         entry: Byte offset of the entry block (``main_offset``).
         blocks: Mapping from block start offset to :class:`BasicBlock`.
         loops: Tuple of natural loops sorted by header offset.
+        edge_conditions: Mapping from ``(src, dst)`` block offsets to verified
+            :class:`EdgeCondition` labels when known.
     """
 
     entry: int
     blocks: Dict[int, BasicBlock]
     loops: Tuple[Loop, ...]
+    edge_conditions: Dict[Tuple[int, int], EdgeCondition] = field(default_factory=dict)
+
+    def edge_label(
+        self,
+        src: int,
+        dst: int,
+        uniform_labels: Optional[Dict[int, str]] = None,
+    ) -> str:
+        """Return formatted verified condition label for ``src -> dst``, or ``""``."""
+        key = (src, dst)
+        if key not in self.edge_conditions:
+            return ""
+        return self.edge_conditions[key].format(uniform_labels=uniform_labels)
 
     @property
     def decoded_instruction_count(self) -> int:
@@ -157,6 +263,117 @@ def _natural_loop_blocks(
     return body
 
 
+def _condition_from_op(
+    op_name: str,
+    want_true: bool,
+    lhs: str,
+    rhs: str,
+    lhs_uniform: Optional[int],
+    rhs_uniform: Optional[int],
+) -> Optional[EdgeCondition]:
+    if op_name not in _ICMP_SYMBOL:
+        return None
+    cur_op = op_name
+    extra_not = False
+    if not want_true:
+        if cur_op in _ICMP_NEGATE:
+            cur_op = _ICMP_NEGATE[cur_op]
+        else:
+            extra_not = True
+    sym, base_not = _ICMP_SYMBOL[cur_op]
+    negated = base_not != extra_not
+    return EdgeCondition(
+        lhs=lhs,
+        rhs=rhs,
+        op=sym,
+        negated=negated,
+        lhs_uniform=lhs_uniform,
+        rhs_uniform=rhs_uniform,
+    )
+
+
+def _derive_branch_conditions(
+    group: List[Instruction],
+) -> Tuple[Optional[EdgeCondition], Optional[EdgeCondition]]:
+    """Derive ``(taken_cond, fallthrough_cond)`` for a conditional ``jmp_exec_*`` block.
+
+    Only returns conditions when backed by verified ``icmp`` and ``if_icmp``/``while_icmp``
+    instructions in the same basic block; returns ``(None, None)`` otherwise.
+    """
+    if len(group) < 2:
+        return (None, None)
+    last = group[-1]
+    if last.mnemonic not in ("jmp_exec_none", "jmp_exec_any"):
+        return (None, None)
+
+    exec_idx: Optional[int] = None
+    for idx in range(len(group) - 2, -1, -1):
+        inst = group[idx]
+        if inst.mnemonic in ("if_icmp", "while_icmp"):
+            exec_idx = idx
+            break
+        if inst.mnemonic in ("pop_exec", "else_icmp", "jmp_exec_none", "jmp_exec_any", "icmp"):
+            return (None, None)
+    if exec_idx is None:
+        return (None, None)
+
+    exec_inst = group[exec_idx]
+    if exec_inst.subop in ("if", "while"):
+        exec_invert = False
+    elif exec_inst.subop in ("if.not", "while.not"):
+        exec_invert = True
+    else:
+        return (None, None)
+
+    cmp_inst: Optional[Instruction] = None
+    for idx in range(exec_idx - 1, -1, -1):
+        inst = group[idx]
+        if inst.mnemonic == "icmp":
+            cmp_inst = inst
+            break
+        if inst.mnemonic in ("if_icmp", "while_icmp", "else_icmp", "pop_exec", "jmp_exec_none", "jmp_exec_any"):
+            return (None, None)
+    if cmp_inst is None or cmp_inst.subop not in _ICMP_SYMBOL:
+        return (None, None)
+
+    # Skip float inline immediates until values beyond 0.0f are verified.
+    if (
+        cmp_inst.subop in _FLOAT_ICMP_OPS
+        and cmp_inst.immediates
+        and cmp_inst.immediates[0].width == 7
+    ):
+        return (None, None)
+
+    parts = cmp_inst.operands.split(",")
+    if len(parts) != 3:
+        return (None, None)
+    lhs_txt = parts[1].strip()
+    rhs_txt = parts[2].strip()
+
+    lhs_u: Optional[int] = None
+    rhs_u: Optional[int] = None
+    if cmp_inst.reads and cmp_inst.reads[0].file == "u" and cmp_inst.reads[0].width == 32:
+        lhs_u = cmp_inst.reads[0].index
+    if (
+        len(cmp_inst.reads) >= 2
+        and cmp_inst.reads[1].file == "u"
+        and cmp_inst.reads[1].width == 32
+    ):
+        rhs_u = cmp_inst.reads[1].index
+
+    active_is_true = not exec_invert
+    if last.mnemonic == "jmp_exec_none":
+        taken_is_true = not active_is_true
+        fall_is_true = active_is_true
+    else:
+        taken_is_true = active_is_true
+        fall_is_true = not active_is_true
+
+    taken_cond = _condition_from_op(cmp_inst.subop, taken_is_true, lhs_txt, rhs_txt, lhs_u, rhs_u)
+    fall_cond = _condition_from_op(cmp_inst.subop, fall_is_true, lhs_txt, rhs_txt, lhs_u, rhs_u)
+    return (taken_cond, fall_cond)
+
+
 def build_cfg(result: DecodeResult) -> CFG:
     """Construct basic blocks and detect natural loops from a :class:`DecodeResult`.
 
@@ -194,6 +411,7 @@ def build_cfg(result: DecodeResult) -> CFG:
     block_set = set(block_starts)
     succs: Dict[int, Set[int]] = {b: set() for b in block_starts}
     preds: Dict[int, Set[int]] = {b: set() for b in block_starts}
+    edge_conditions: Dict[Tuple[int, int], EdgeCondition] = {}
 
     for idx, group in enumerate(grouped):
         b_start = group[0].offset
@@ -201,13 +419,26 @@ def build_cfg(result: DecodeResult) -> CFG:
         is_unconditional = "unconditional" in last.note.lower()
 
         if last.kind == "branch":
+            taken_cond: Optional[EdgeCondition] = None
+            fall_cond: Optional[EdgeCondition] = None
+            if not is_unconditional:
+                taken_cond, fall_cond = _derive_branch_conditions(group)
+            taken_target: Optional[int] = None
+            fall_target: Optional[int] = None
             if last.branch_target is not None and last.branch_target in block_set:
+                taken_target = last.branch_target
                 succs[b_start].add(last.branch_target)
                 preds[last.branch_target].add(b_start)
             if not is_unconditional and idx + 1 < len(grouped):
                 nxt = grouped[idx + 1][0].offset
+                fall_target = nxt
                 succs[b_start].add(nxt)
                 preds[nxt].add(b_start)
+            if taken_target is not None and fall_target is not None and taken_target != fall_target:
+                if taken_cond is not None:
+                    edge_conditions[(b_start, taken_target)] = taken_cond
+                if fall_cond is not None:
+                    edge_conditions[(b_start, fall_target)] = fall_cond
         elif last.kind != "stop":
             if idx + 1 < len(grouped):
                 nxt = grouped[idx + 1][0].offset
@@ -251,7 +482,7 @@ def build_cfg(result: DecodeResult) -> CFG:
         for h in sorted(loops_by_header)
     )
 
-    return CFG(entry=entry, blocks=blocks, loops=loops)
+    return CFG(entry=entry, blocks=blocks, loops=loops, edge_conditions=edge_conditions)
 
 
 def format_cfg(

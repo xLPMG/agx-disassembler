@@ -4,7 +4,7 @@ KERNEL: probe (applegpu_g15s)
   cfg: 5 blocks, 1 loop
   kinds: alu=9, branch=2, mem=2, stop=1, sync=5
   mnemonics: get_sr=2, iadd_isub=2, icmp=2, if_icmp=2, mov=2, pop_exec=2, device_load=1, device_store=1, f32_alu=1, jmp_exec_any=1, jmp_exec_none=1, stop=1, while_icmp=1
-  subops: get_sr=2, iadd_isub/iadd=2, icmp=2, if_icmp=2, mov=2, pop_exec=2, device_load=1, device_store=1, f32_alu/fadd32=1, jmp_exec_any=1, jmp_exec_none=1, stop=1, while_icmp=1
+  subops: get_sr=2, iadd_isub/iadd=2, icmp/ieq=2, mov=2, pop_exec=2, device_load=1, device_store=1, f32_alu/fadd32=1, if_icmp/if.not=1, if_icmp/loop_push=1, jmp_exec_any=1, jmp_exec_none=1, stop=1, while_icmp/while.not=1
   preamble: active=14B / 64B (unknown=0B)
 
 METADATA:
@@ -27,5 +27,5 @@ LOOPS (1):
     insts=8  bytes=72  peak_regs=3 (half=6)  live_in_half=4
     kinds: alu=5, branch=1, mem=1, sync=1
     mnemonics: iadd_isub=2, device_load=1, f32_alu=1, get_sr=1, icmp=1, jmp_exec_any=1, while_icmp=1
-    subops: iadd_isub/iadd=2, device_load=1, f32_alu/fadd32=1, get_sr=1, icmp=1, jmp_exec_any=1, while_icmp=1
+    subops: iadd_isub/iadd=2, device_load=1, f32_alu/fadd32=1, get_sr=1, icmp/ieq=1, jmp_exec_any=1, while_icmp/while.not=1
     stalls: async=1  waits=1  barriers=0  max_in_flight=1  min_dist=2  avg_dist=2.0  high_stalls=0  loop_carried=0

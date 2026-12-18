@@ -866,15 +866,42 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
 
 
 def _icmp_length(data: bytes, offset: int) -> Optional[int]:
-    # Byte 2 is 0b0010_x01y: bit 19 (x) is an unverified flag, bit 16 (y) selects the 10-byte form.
+    # Byte 2 is 0b001x_y01z:
+    #   bit 16 (z) selects the 10-byte form vs 6-byte form.
+    #   bit 19 (y) is an unverified flag (seen in probes.control_flow / probes.conditions).
+    #   bit 20 (x) is imm[7] for 8-bit immediate s1 (or unverified s1 flag on reg s1).
     if offset + 3 > len(data):
         return None
     b2 = data[offset + 2]
-    if (b2 & 0xF6) != 0x22:
+    if (b2 & 0xE6) != 0x22:
         return None
     if (b2 & 0x01) != 0:
         return 10
     return 6
+
+
+_ICMP_OP_TABLE: Dict[Tuple[bool, int, bool], str] = {
+    # (mode_flag_10b, op_code, inv): condition mnemonic.
+    # Verified empirically via probes.conditions (u32, i32, u16, i16, f32, f16).
+    (False, 2, False): "fgt",
+    (False, 3, False): "flt",
+    (False, 4, False): "ugt",
+    (False, 4, True): "ule",
+    (False, 5, False): "ult",
+    (False, 5, True): "uge",
+    (False, 6, False): "sgt",
+    (False, 6, True): "sle",
+    (False, 7, False): "slt",
+    (False, 7, True): "sge",
+    (True, 0, False): "feq",
+    (True, 0, True): "fne",
+    (True, 2, False): "fge",
+    (True, 2, True): "fnge",
+    (True, 3, False): "fle",
+    (True, 3, True): "fnle",
+    (True, 7, False): "ieq",
+    (True, 7, True): "ine",
+}
 
 
 def _decode_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
@@ -882,37 +909,77 @@ def _decode_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
     if inst_len is None:
         return DecodedOperands(text="")
     raw = data[offset : offset + inst_len]
-    pred = extract_bits(raw, 4, 4)
+    b0_hi = extract_bits(raw, 4, 4)
+    b1 = raw[1]
+    b2 = raw[2]
+    b3 = raw[3]
+    cmp_byte = raw[4] if inst_len == 6 else raw[6]
+    file_byte = raw[5] if inst_len == 6 else raw[7]
+    mode_flag = (inst_len == 10) and ((raw[4] & 0x04) != 0)
+
+    op_code = cmp_byte & 0x07
+    s0_is_u = (cmp_byte & 0x80) != 0
+    s1_lsb = (cmp_byte >> 4) & 0x01
+    s1_file_flag = (file_byte & 0x02) != 0
+    s0_is_32 = (b1 & 0x01) != 0
+    s1_is_32 = (b3 & 0x01) != 0
+    is_float_op = op_code in (0, 2, 3)
+
+    # Keep unverified encodings (e.g. b0_hi not in {0, 1}, cmp_byte bit 3 set,
+    # or uniform bool test 0a 0c 23 81 06 00 80 02 00 00) explicit without guessing.
+    unverified_uni_bool = (
+        inst_len == 10 and mode_flag and op_code == 0 and s0_is_u and b3 == 0x81
+    )
+    op_name: Optional[str] = None
+    if b0_hi in (0, 1) and (cmp_byte & 0x08) == 0 and not unverified_uni_bool:
+        key = (mode_flag, op_code, b0_hi == 1)
+        if key in _ICMP_OP_TABLE:
+            op_name = _ICMP_OP_TABLE[key]
+
     reads: List[Register] = []
     imms: List[Immediate] = []
 
-    b1 = raw[1]
-    b3 = raw[3]
-    s0_is_u = (inst_len == 6 and (raw[4] & 0x80) != 0) or (inst_len == 10 and (raw[6] & 0x80) != 0)
-    if s0_is_u:
-        s0 = reg_from_half("u", b1 & 0x7E, width=32)
-    else:
-        s0 = reg_from_half("r", b1 & 0x7E, width=32)
+    s0_file: RegFile = "u" if s0_is_u else "r"
+    s0 = reg_from_half(s0_file, b1 & 0x7E, width=32 if s0_is_32 else 16)
     reads.append(s0)
 
-    if inst_len == 10 and (b3 & 0x80) != 0:
-        imm = Immediate(value=b3 & 0x7F, width=7)
-        imms.append(imm)
-        s1_txt = imm.format()
-    elif inst_len == 10 and (not s0_is_u) and (b3 & 0x01) != 0 and b3 < 0x80:
-        s1 = reg_from_half("u", b3 & 0x7E, width=32)
+    if (b3 & 0x80) != 0 and s1_file_flag:
+        if is_float_op and (b3 & 0x01) != 0:
+            # Float inline immediate (only 0.0f observed as b3=0x81 so far); keep raw.
+            imm = Immediate(value=b3 & 0x7F, width=7)
+            imms.append(imm)
+            s1_txt = imm.format()
+        elif unverified_uni_bool:
+            imm = Immediate(value=b3 & 0x7F, width=7)
+            imms.append(imm)
+            s1_txt = imm.format()
+        else:
+            imm_val = s1_lsb | (b3 & 0x7E) | ((b2 & 0x10) << 3)
+            imm = Immediate(value=imm_val, width=8)
+            imms.append(imm)
+            s1_txt = imm.format()
+    elif s1_file_flag:
+        s1_half = (b3 & 0x7E) | s1_lsb
+        s1 = reg_from_half("u", s1_half, width=32 if s1_is_32 else 16)
         reads.append(s1)
         s1_txt = s1.format()
     else:
-        s1 = reg_from_half("r", b3 & 0x7E, width=32)
+        s1_half = (b3 & 0x7E) | s1_lsb
+        s1 = reg_from_half("r", s1_half, width=32 if s1_is_32 else 16)
         reads.append(s1)
         s1_txt = s1.format()
 
+    if op_name is not None:
+        text = f"{op_name} p0, {s0.format()}, {s1_txt}"
+    else:
+        text = f"p{b0_hi}, {s0.format()}, {s1_txt}"
+
     return DecodedOperands(
-        text=f"p{pred}, {s0.format()}, {s1_txt}",
+        text=text,
         reads=tuple(reads),
         writes=(),
         immediates=tuple(imms),
+        op=op_name if op_name is not None else "",
     )
 
 
@@ -969,6 +1036,22 @@ def _decode_barrier_operands(data: bytes, offset: int) -> DecodedOperands:
 def _decode_exec_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 4]
     ctrl = extract_bits(raw, 8, 24)
+    mode = raw[3]
+    op_name: Optional[str] = None
+    if raw[0] == 0x0F and (raw[1] & 0x0F) == 0x05:
+        if mode == 0x01:
+            op_name = "if"
+        elif mode == 0x21:
+            op_name = "if.not"
+        elif mode == 0x1A:
+            op_name = "loop_push"
+    elif raw[0] == 0x8F and (raw[1] & 0x0F) == 0x04:
+        if mode == 0x02:
+            op_name = "while"
+        elif mode == 0x22:
+            op_name = "while.not"
+    if op_name is not None:
+        return DecodedOperands(text=f"{op_name} ctrl={ctrl:#x}", op=op_name, sync=_ext_sync(raw))
     return DecodedOperands(text=f"ctrl={ctrl:#x}", sync=_ext_sync(raw))
 
 
@@ -1471,7 +1554,7 @@ G15S_OPCODES = (
         value=b"\x0a",
         length=_icmp_length,
         kind="alu",
-        provenance="probes.control_flow (early_return, loop_dynamic_short/long, loop_two_sequential, loop_nested) + probes.mpp_large (byte 2 0x2a/0x2b: bit 16 selects 6 vs 10 bytes, bit 19 unverified flag)",
+        provenance="probes.control_flow (early_return, loop_dynamic_short/long, loop_two_sequential, loop_nested) + probes.mpp_large (byte 2 0x2a/0x2b) + probes.conditions (u32/i32/u16/i16/f32/f16 ops, imm8, b2 bit 20, b0 bit 4 invert, s1 file bit)",
         decode_operands=_decode_icmp_operands,
     ),
     OpcodeSpec(
@@ -1518,7 +1601,7 @@ G15S_OPCODES = (
         value=b"\x0f\x05\x44",
         length=4,
         kind="sync",
-        provenance="probes.control_flow (early_return, loop_*) + probes.mma (mpp_matmul_f16_f32:0x1048) + probes.scoreboard (loop_load_compute) + probes.mpp_large (mm128x64_sg4_f32: bit 16 set with byte-1 high nibble, unverified register-like field)",
+        provenance="probes.control_flow (early_return, loop_*) + probes.mma (mpp_matmul_f16_f32:0x1048) + probes.scoreboard (loop_load_compute) + probes.mpp_large (mm128x64_sg4_f32: bit 16 set) + probes.conditions (byte 3: 0x01=if, 0x21=if.not, 0x1a=loop_push)",
         decode_operands=_decode_exec_icmp_operands,
     ),
     OpcodeSpec(
@@ -1536,7 +1619,7 @@ G15S_OPCODES = (
         value=b"\x8f\x04\x54",
         length=4,
         kind="sync",
-        provenance="probes.control_flow (loop_dynamic_short/long, loop_two_sequential, loop_nested) + probes.scoreboard (loop_load_compute) + probes.mpp_large (mm128x64_sg4_f32: bit 16 set, unverified register-like field)",
+        provenance="probes.control_flow (loop_dynamic_short/long, loop_two_sequential, loop_nested) + probes.scoreboard (loop_load_compute) + probes.mpp_large (mm128x64_sg4_f32: bit 16 set) + probes.conditions (byte 3: 0x02=while, 0x22=while.not)",
         decode_operands=_decode_exec_icmp_operands,
     ),
     OpcodeSpec(

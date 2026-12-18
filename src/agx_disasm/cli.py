@@ -560,7 +560,14 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
             cfg = build_cfg(result)
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
             sb = analyze_scoreboard(cfg, df) if args.stalls else None
-            chunks.append(format_cfg_dot(cfg, df=df if args.dataflow else None, sb=sb))
+            chunks.append(
+                format_cfg_dot(
+                    cfg,
+                    df=df if args.dataflow else None,
+                    sb=sb,
+                    uniform_labels=u_labels,
+                )
+            )
         elif args.svg:
             cfg = build_cfg(result)
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
@@ -572,6 +579,7 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                     df=df if args.dataflow else None,
                     sb=sb,
                     title=title,
+                    uniform_labels=u_labels,
                 )
             )
         elif args.summary:

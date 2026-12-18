@@ -4,7 +4,8 @@ from typing import Optional
 import unittest
 
 from agx_disasm.cfg import build_cfg, format_cfg
-from agx_disasm.decoder import DecodeResult, Instruction
+from agx_disasm.decoder import DecodeResult, Instruction, decode
+from agx_disasm.macho import KernelBinary
 
 
 def _inst(offset: int, mnemonic: str, kind: str, target: Optional[int] = None, note: str = "") -> Instruction:
@@ -102,6 +103,56 @@ class CfgTests(unittest.TestCase):
         rendered = format_cfg(cfg)
         self.assertIn("; CFG blocks=1 loops=0 insts=2 unknown_spans=1", rendered)
         self.assertIn("insts=2, unknown_spans=1, preds=[-]", rendered)
+
+    def test_edge_conditions_from_verified_icmp_and_exec_modes(self) -> None:
+        # 0x00: icmp ieq p0, u6, 0x0 (10B)
+        # 0x0a: if_icmp if.not (4B)
+        # 0x0e: jmp_exec_none rel=+28 -> 0x2a (10B)
+        # 0x18: icmp fnle p0, r1, r2 (10B)
+        # 0x22: while_icmp while.not (4B)
+        # 0x26: jmp_exec_any rel=-14 -> 0x18 (10B)
+        # 0x30: stop (4B)
+        stream = bytes.fromhex(
+            "0a0d2380060087020000"  # 0x00: icmp ieq p0, u6, 0x0
+            "0f055421"              # 0x0a: if_icmp if.not
+            "0f015422000000000000"  # 0x0e: jmp_exec_none +34 -> 0x30
+            "1a832385060003c00000"  # 0x18: icmp fnle p0, r1, r2
+            "8f045422"              # 0x22: while_icmp while.not
+            "0f0054f2ffffffffff00"  # 0x26: jmp_exec_any -14 -> 0x18
+            "0e000000"              # 0x30: stop
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=stream,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="cond123",
+            source_path="cond.archive",
+        )
+        cfg = build_cfg(decode(binary))
+        self.assertEqual(cfg.edge_label(0x00, 0x18), "u6 != 0x0")
+        self.assertEqual(cfg.edge_label(0x00, 0x30), "u6 == 0x0")
+        self.assertEqual(cfg.edge_label(0x00, 0x30, uniform_labels={6: "count"}), "count == 0x0")
+        self.assertEqual(cfg.edge_label(0x18, 0x18), "r1 <= r2")
+        self.assertEqual(cfg.edge_label(0x18, 0x30), "!(r1 <= r2)")
+
+        # Unverified uniform bool icmp must not emit a guessed edge label.
+        unverified_stream = bytes.fromhex(
+            "0a0c2381060080020000"  # 0x00: unverified icmp
+            "0f055421"              # 0x0a: if_icmp if.not
+            "0f01540a000000000000"  # 0x0e: jmp_exec_none +10 -> 0x18
+            "0e000000"              # 0x18: stop
+        )
+        unverified_bin = KernelBinary(
+            arch="applegpu_g15s",
+            text=unverified_stream,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="unv123",
+            source_path="unv.archive",
+        )
+        unv_cfg = build_cfg(decode(unverified_bin))
+        self.assertEqual(unv_cfg.edge_conditions, {})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Apple GPU (AGX3) compute and MPP disassembler and CFG/loop analyzer."""
 
-from agx_disasm.cfg import BasicBlock, CFG, Loop, build_cfg, format_cfg
+from agx_disasm.cfg import BasicBlock, CFG, EdgeCondition, Loop, build_cfg, format_cfg
 from agx_disasm.dataflow import (
     BlockLiveness,
     DataflowResult,
@@ -123,6 +123,7 @@ __all__ = [
     "DecodedOperands",
     "DefUseEdge",
     "DiffGranularity",
+    "EdgeCondition",
     "FlatBuffer",
     "G15S_ISA",
     "G16S_ISA",

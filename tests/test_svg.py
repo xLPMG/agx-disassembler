@@ -4,9 +4,10 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from agx_disasm.cfg import build_cfg
-from agx_disasm.dataflow import analyze_dataflow
-from agx_disasm.decoder import DecodeResult, Instruction
+from agx_disasm.dataflow import analyze_dataflow, format_cfg_dot
+from agx_disasm.decoder import DecodeResult, Instruction, decode
 from agx_disasm.isa.base import reg_r, reg_u
+from agx_disasm.macho import KernelBinary
 from agx_disasm.scoreboard import analyze_scoreboard
 from agx_disasm.svg import format_cfg_svg
 
@@ -124,6 +125,39 @@ class SvgRendererTests(unittest.TestCase):
             if line.strip().startswith("<path ") and 'marker-end="url(#arrow-back)"' in line
         ]
         self.assertEqual(len(back_paths), 2)
+
+    def test_edge_condition_labels_in_dot_and_svg(self) -> None:
+        stream = bytes.fromhex(
+            "0a0d2380060087020000"  # 0x00: icmp ieq p0, u6, 0x0
+            "0f055421"              # 0x0a: if_icmp if.not
+            "0f015422000000000000"  # 0x0e: jmp_exec_none -> 0x30
+            "0a03230d060007020000"  # 0x18: icmp ieq p0, r1, u6
+            "8f045422"              # 0x22: while_icmp while.not
+            "0f0054f2ffffffffff00"  # 0x26: jmp_exec_any -> 0x18
+            "0e000000"              # 0x30: stop
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=stream,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="lbl123",
+            source_path="lbl.archive",
+        )
+        cfg = build_cfg(decode(binary))
+        u_labels = {6: "count"}
+        dot = format_cfg_dot(cfg, uniform_labels=u_labels)
+        self.assertIn('[label="count != 0x0"]', dot)
+        self.assertIn('[label="count == 0x0"]', dot)
+        self.assertIn('[color="red", style="bold", label="r1 != count"]', dot)
+        self.assertIn('[label="r1 == count"]', dot)
+
+        svg = format_cfg_svg(cfg, uniform_labels=u_labels)
+        self._parse_svg(svg)
+        self.assertIn("count != 0x0", svg)
+        self.assertIn("count == 0x0", svg)
+        self.assertIn("r1 != count", svg)
+        self.assertIn("r1 == count", svg)
 
 
 if __name__ == "__main__":

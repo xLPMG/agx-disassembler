@@ -4,23 +4,23 @@
 ;   header=0x0064 back_edges=[0x0064] blocks=[0x0064]
 
 block_0x0040 (0x0040..0x005c, insts=4, preds=[-], succs=[0x005c, 0x00b2]):
-  0040  0a0d2380060087020000              icmp          p0, u6, 0x0  ; count
+  0040  0a0d2380060087020000              icmp          ieq p0, u6, 0x0  ; count
   004a  0b000000                          mov           r0, 0x0
-  004e  0f055421                          if_icmp       ctrl=0x215405
+  004e  0f055421                          if_icmp       if.not ctrl=0x215405
   0052  0f015460000000000000              jmp_exec_none  rel=+96  -> 0x00b2
 
 block_0x005c (0x005c..0x0064, insts=2, preds=[0x0040], succs=[0x0064]):
   005c  1b002000                          mov           r1, 0x0
-  0060  0f05541a                          if_icmp       ctrl=0x1a5405
+  0060  0f05541a                          if_icmp       loop_push ctrl=0x1a5405
 
 block_0x0064 (0x0064..0x00ac, insts=8, preds=[0x005c, 0x0064], succs=[0x0064, 0x00ac] loops=[0x0064]):
   0064  2ca01106a0000000                  get_sr        r2, tid.x
   006c  9f115404020412a81505              iadd_isub     iadd r2, 0x2, r2
   0076  6700440400822000510100404600      device_load   reg=r2, base=u0:u1, idx=r2  ; in
   0084  9f015402030208881504              iadd_isub     iadd r1, 0x1, r1
-  008e  0a03230d060007020000              icmp          p0, r1, u6  ; count
+  008e  0a03230d060007020000              icmp          ieq p0, r1, u6  ; count
   0098  09051c0100c0                      f32_alu       fadd32 r0, r2, r0
-  009e  8f045422                          while_icmp    ctrl=0x225404
+  009e  8f045422                          while_icmp    while.not ctrl=0x225404
   00a2  0f0054c2ffffffffff00              jmp_exec_any  rel=-62  -> 0x0064
 
 block_0x00ac (0x00ac..0x00b2, insts=1, preds=[0x0064], succs=[0x00b2]):
@@ -49,7 +49,7 @@ LOOP SUMMARIES:
     insts=8 bytes=72 peak_half=6 peak_regs=3 live_in_half=4
     kinds={alu=5, branch=1, mem=1, sync=1}
     mnemonics={device_load=1, f32_alu=1, get_sr=1, iadd_isub=2, icmp=1, jmp_exec_any=1, while_icmp=1}
-    subops={device_load=1, f32_alu/fadd32=1, get_sr=1, iadd_isub/iadd=2, icmp=1, jmp_exec_any=1, while_icmp=1}
+    subops={device_load=1, f32_alu/fadd32=1, get_sr=1, iadd_isub/iadd=2, icmp/ieq=1, jmp_exec_any=1, while_icmp/while.not=1}
     uniforms_read=u0, u1, u6
 
 SCOREBOARD / STALL SUMMARY:
@@ -100,21 +100,22 @@ INSTRUCTION COUNTS: probe (applegpu_g15s)
     while_icmp             1    5.3%       4    2.8%
 
   BY SUBOP:
-    Name               Count   Inst%   Bytes   Byte%
-    ------------------------------------------------
-    iadd_isub/iadd         2   10.5%      20   14.1%
-    icmp                   2   10.5%      20   14.1%
-    get_sr                 2   10.5%      12    8.5%
-    pop_exec               2   10.5%      12    8.5%
-    if_icmp                2   10.5%       8    5.6%
-    mov                    2   10.5%       8    5.6%
-    device_load            1    5.3%      14    9.9%
-    device_store           1    5.3%      14    9.9%
-    jmp_exec_any           1    5.3%      10    7.0%
-    jmp_exec_none          1    5.3%      10    7.0%
-    f32_alu/fadd32         1    5.3%       6    4.2%
-    stop                   1    5.3%       4    2.8%
-    while_icmp             1    5.3%       4    2.8%
+    Name                   Count   Inst%   Bytes   Byte%
+    ----------------------------------------------------
+    iadd_isub/iadd             2   10.5%      20   14.1%
+    icmp/ieq                   2   10.5%      20   14.1%
+    get_sr                     2   10.5%      12    8.5%
+    pop_exec                   2   10.5%      12    8.5%
+    mov                        2   10.5%       8    5.6%
+    device_load                1    5.3%      14    9.9%
+    device_store               1    5.3%      14    9.9%
+    jmp_exec_any               1    5.3%      10    7.0%
+    jmp_exec_none              1    5.3%      10    7.0%
+    f32_alu/fadd32             1    5.3%       6    4.2%
+    if_icmp/if.not             1    5.3%       4    2.8%
+    if_icmp/loop_push          1    5.3%       4    2.8%
+    stop                       1    5.3%       4    2.8%
+    while_icmp/while.not       1    5.3%       4    2.8%
 
 LOOP INSTRUCTION COUNTS (1):
   LOOP BB_0x0064 (blocks=1, back_edges=[BB_0x0064]):
@@ -141,12 +142,12 @@ LOOP INSTRUCTION COUNTS (1):
       while_icmp             1   12.5%       4    5.6%
 
     BY SUBOP:
-      Name               Count   Inst%   Bytes   Byte%
-      ------------------------------------------------
-      iadd_isub/iadd         2   25.0%      20   27.8%
-      device_load            1   12.5%      14   19.4%
-      icmp                   1   12.5%      10   13.9%
-      jmp_exec_any           1   12.5%      10   13.9%
-      get_sr                 1   12.5%       8   11.1%
-      f32_alu/fadd32         1   12.5%       6    8.3%
-      while_icmp             1   12.5%       4    5.6%
+      Name                   Count   Inst%   Bytes   Byte%
+      ----------------------------------------------------
+      iadd_isub/iadd             2   25.0%      20   27.8%
+      device_load                1   12.5%      14   19.4%
+      icmp/ieq                   1   12.5%      10   13.9%
+      jmp_exec_any               1   12.5%      10   13.9%
+      get_sr                     1   12.5%       8   11.1%
+      f32_alu/fadd32             1   12.5%       6    8.3%
+      while_icmp/while.not       1   12.5%       4    5.6%

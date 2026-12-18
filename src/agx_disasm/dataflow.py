@@ -622,6 +622,7 @@ def format_cfg_dot(
     cfg: CFG,
     df: Optional[DataflowResult] = None,
     sb: Optional["ScoreboardResult"] = None,
+    uniform_labels: Optional[Dict[int, str]] = None,
 ) -> str:
     """Format the CFG (and optional dataflow/scoreboard annotations) as Graphviz DOT.
 
@@ -629,6 +630,7 @@ def format_cfg_dot(
         cfg: Control-flow graph to render.
         df: Optional dataflow result used to annotate block nodes and loop clusters.
         sb: Optional scoreboard result used to annotate stall metrics on blocks and loops.
+        uniform_labels: Optional mapping from 32-bit uniform register index to binding name.
 
     Returns:
         Valid Graphviz ``digraph cfg`` string.
@@ -699,10 +701,15 @@ def format_cfg_dot(
     for start in sorted(cfg.blocks.keys()):
         block = cfg.blocks[start]
         for succ in block.successors:
+            cond_label = cfg.edge_label(start, succ, uniform_labels=uniform_labels)
+            attrs: List[str] = []
             if (start, succ) in back_edge_pairs:
-                lines.append(
-                    f'  bb_0x{start:04x} -> bb_0x{succ:04x} [color="red", style="bold"];'
-                )
+                attrs.append('color="red"')
+                attrs.append('style="bold"')
+            if cond_label:
+                attrs.append(f'label="{_escape_dot_label(cond_label)}"')
+            if attrs:
+                lines.append(f"  bb_0x{start:04x} -> bb_0x{succ:04x} [{', '.join(attrs)}];")
             else:
                 lines.append(f"  bb_0x{start:04x} -> bb_0x{succ:04x};")
 
