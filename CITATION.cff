@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "agx-disassembler"
+abstract: "Disassembler for compiled Apple Silicon GPU (AGX3) compute and matrix kernels, targeting M3 and M4."
+authors:
+  - family-names: "Grumbach"
+    given-names: "Luca-Philipp"
+    orcid: "https://orcid.org/0009-0004-2787-7280"
+    affiliation: "Friedrich Schiller University Jena"
+repository-code: "https://github.com/xLPMG/agx-disassembler"
+license: MIT
+version: "0.1.0"
+keywords:
+  - "Apple GPU"
+  - "AGX"
+  - "Metal"
+  - "disassembler"
+  - "reverse engineering"
