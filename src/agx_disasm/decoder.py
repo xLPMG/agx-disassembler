@@ -65,6 +65,24 @@ class DecodeResult:
     invalid_branch_targets: Tuple[Tuple[int, int], ...]
 
     @property
+    def decoded_instruction_count(self) -> int:
+        """Number of decoded instructions (excluding coalesced unknown spans)."""
+        count = 0
+        for inst in self.instructions:
+            if not inst.is_unknown:
+                count += 1
+        return count
+
+    @property
+    def unknown_span_count(self) -> int:
+        """Number of coalesced unknown byte spans in ``instructions``."""
+        count = 0
+        for inst in self.instructions:
+            if inst.is_unknown:
+                count += 1
+        return count
+
+    @property
     def coverage_pct(self) -> float:
         """Percentage of scanned bytes covered by matched ISA rules."""
         if self.total_bytes == 0:
@@ -253,11 +271,15 @@ def format_disassembly(
     uniform_labels: Optional[Dict[int, str]] = None,
 ) -> str:
     """Format a complete :class:`DecodeResult` as an annotated listing."""
-    lines = [
+    header = (
         f"; arch={result.arch} main=0x{result.main_offset:04x} "
+        f"insts={result.decoded_instruction_count} "
         f"bytes={result.total_bytes} decoded={result.decoded_bytes} "
         f"unknown={result.unknown_bytes} coverage={result.coverage_pct:.1f}%"
-    ]
+    )
+    if result.unknown_span_count > 0:
+        header = f"{header} unknown_spans={result.unknown_span_count}"
+    lines = [header]
     if result.invalid_branch_targets:
         bad = ", ".join(f"0x{src:04x}->0x{dst:04x}" for src, dst in result.invalid_branch_targets)
         lines.append(f"; WARNING invalid branch targets: {bad}")

@@ -72,7 +72,36 @@ class CfgTests(unittest.TestCase):
 
         rendered = format_cfg(cfg)
         self.assertIn("loops=2", rendered)
+        self.assertIn("insts=6", rendered)
         self.assertIn("header=0x0002", rendered)
+        self.assertIn("block_0x0004 (0x0004..0x0008, insts=2,", rendered)
+
+    def test_unknown_spans_counted_separately_in_cfg(self) -> None:
+        insts = (
+            _inst(0x00, "mov", "alu"),
+            Instruction(
+                offset=0x02,
+                raw=b"\xaa\xaa\xbb\xbb",
+                mnemonic="unknown",
+                operands="",
+                kind="other",
+                is_unknown=True,
+                note="4 bytes",
+            ),
+            _inst(0x06, "stop", "stop"),
+        )
+        res = DecodeResult("test", 0x00, insts, 8, 4, 4, ())
+        cfg = build_cfg(res)
+
+        self.assertEqual(cfg.decoded_instruction_count, 2)
+        self.assertEqual(cfg.unknown_span_count, 1)
+        blk = cfg.blocks[0x00]
+        self.assertEqual(blk.decoded_instruction_count, 2)
+        self.assertEqual(blk.unknown_span_count, 1)
+
+        rendered = format_cfg(cfg)
+        self.assertIn("; CFG blocks=1 loops=0 insts=2 unknown_spans=1", rendered)
+        self.assertIn("insts=2, unknown_spans=1, preds=[-]", rendered)
 
 
 if __name__ == "__main__":

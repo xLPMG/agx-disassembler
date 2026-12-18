@@ -41,9 +41,40 @@ class CliTests(unittest.TestCase):
 
     def test_disasm_dataflow_output(self) -> None:
         out = self._run_cli(["disasm", "--dataflow", "dummy.archive"], self._mock_binary())
+        self.assertIn("insts=3 coverage=100.0%", out)
         self.assertIn("DATAFLOW SUMMARY:", out)
         self.assertIn("BLOCK LIVENESS:", out)
         self.assertIn("peak_regs=", out)
+
+    def test_disasm_headers_report_decoded_insts_and_unknown_spans(self) -> None:
+        code = bytes.fromhex(
+            "1ca01006"  # get_sr r1, tid.x (4B)
+            "fffefffe"  # unknown 4B span (0xfeff is unmatched)
+            "0e000000"  # stop (4B)
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=code,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="unk123",
+            source_path="partial.archive",
+            name="partial",
+        )
+        plain = self._run_cli(["disasm", "partial.archive"], binary)
+        self.assertIn("insts=2 ", plain)
+        self.assertIn("unknown_spans=1", plain)
+
+        cfg_out = self._run_cli(["disasm", "--cfg", "partial.archive"], binary)
+        self.assertIn("insts=2 coverage=", cfg_out)
+        self.assertIn("unknown_spans=1", cfg_out)
+        self.assertIn("; CFG blocks=1 loops=0 insts=2 unknown_spans=1", cfg_out)
+        self.assertIn("block_0x0000 (0x0000..0x000c, insts=2, unknown_spans=1,", cfg_out)
+
+        sum_out = self._run_cli(["disasm", "--summary", "partial.archive"], binary)
+        self.assertIn("code: 2 insts, 12B", sum_out)
+        self.assertIn("unknown_spans=1", sum_out)
+        self.assertNotIn("other=2", sum_out)
 
     def test_disasm_dot_and_dot_dataflow(self) -> None:
         out_plain = self._run_cli(["disasm", "--dot", "dummy.archive"], self._mock_binary())

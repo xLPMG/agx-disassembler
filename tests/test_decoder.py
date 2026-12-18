@@ -89,6 +89,8 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(result.total_bytes, 14)
         self.assertEqual(result.decoded_bytes, 10)
         self.assertEqual(result.unknown_bytes, 4)
+        self.assertEqual(result.decoded_instruction_count, 4)
+        self.assertEqual(result.unknown_span_count, 1)
         self.assertEqual(
             [inst.mnemonic for inst in result.instructions],
             ["nop", "unknown", "jmp", "jmp", "stop"],
@@ -96,6 +98,8 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(result.invalid_branch_targets, ((0x0C, 0x0D),))
         self.assertEqual(result.instructions[2].note, "unconditional")
         formatted = format_disassembly(result)
+        self.assertIn("insts=4 ", formatted)
+        self.assertIn("unknown_spans=1", formatted)
         self.assertIn("WARNING invalid branch targets: 0x000c->0x000d", formatted)
         self.assertIn("; unconditional", formatted)
 

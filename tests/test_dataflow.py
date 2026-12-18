@@ -251,9 +251,30 @@ class DataflowTests(unittest.TestCase):
         payload = json.loads(json.dumps(to_json_dict(binary, res, cfg, df)))
         self.assertEqual(payload["binary"]["arch"], "applegpu_g15s")
         self.assertEqual(payload["decode"]["unknown_bytes"], 0)
+        self.assertEqual(payload["decode"]["instruction_count"], 5)
+        self.assertEqual(payload["decode"]["unknown_span_count"], 0)
         self.assertEqual(payload["dataflow"]["peak_regs"], 1)
         self.assertEqual(len(payload["dataflow"]["loop_summaries"]), 1)
         self.assertEqual(payload["dataflow"]["loop_summaries"][0]["total_bytes"], 8)
+        self.assertEqual(payload["dataflow"]["loop_summaries"][0]["unknown_span_count"], 0)
+
+    def test_loop_summary_excludes_unknown_spans_from_counts(self) -> None:
+        sized = (
+            Instruction(0x00, b"\x00" * 4, "iadd", "", "alu", None, False, "", writes=(reg_r(0),)),
+            Instruction(0x04, b"\xaa" * 6, "unknown", "", "other", None, True, "6 bytes"),
+            Instruction(0x0A, b"\x00" * 2, "jmp", "", "branch", 0x00, False, "unconditional"),
+        )
+        res = DecodeResult("applegpu_g15s", 0x00, sized, 12, 6, 6, ())
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+
+        self.assertEqual(len(df.loop_summaries), 1)
+        loop_sum = df.loop_summaries[0]
+        self.assertEqual(loop_sum.instruction_count, 2)
+        self.assertEqual(loop_sum.unknown_span_count, 1)
+        self.assertEqual(loop_sum.total_bytes, 12)
+        self.assertEqual(loop_sum.kind_counts, {"alu": 1, "branch": 1})
+        self.assertEqual(loop_sum.mnemonic_counts, {"iadd": 1, "jmp": 1})
 
     @unittest.skipUnless(
         ARCHIVE_BIN.is_file(),

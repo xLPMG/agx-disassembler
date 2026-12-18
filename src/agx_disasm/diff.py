@@ -190,6 +190,8 @@ class KernelDiff:
 def _count_kinds(result: DecodeResult) -> Dict[str, int]:
     raw_counts: Dict[str, int] = {}
     for inst in result.instructions:
+        if inst.is_unknown:
+            continue
         if inst.kind in raw_counts:
             raw_counts[inst.kind] += 1
         else:
@@ -293,7 +295,7 @@ def extract_kernel_metrics(
         binding_count=len(meta.bindings),
         preamble_active_bytes=pre.active_bytes if pre is not None else None,
         preamble_total_bytes=pre.total_bytes if pre is not None else None,
-        instruction_count=len(dec.instructions),
+        instruction_count=dec.decoded_instruction_count,
         code_bytes=dec.total_bytes,
         unknown_bytes=dec.unknown_bytes,
         coverage_pct=dec.coverage_pct,

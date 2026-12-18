@@ -25,6 +25,24 @@ class BasicBlock:
     successors: Tuple[int, ...]
     predecessors: Tuple[int, ...]
 
+    @property
+    def decoded_instruction_count(self) -> int:
+        """Number of decoded instructions in this block (excluding unknown spans)."""
+        count = 0
+        for inst in self.instructions:
+            if not inst.is_unknown:
+                count += 1
+        return count
+
+    @property
+    def unknown_span_count(self) -> int:
+        """Number of coalesced unknown byte spans in this block."""
+        count = 0
+        for inst in self.instructions:
+            if inst.is_unknown:
+                count += 1
+        return count
+
 
 @dataclass(frozen=True)
 class Loop:
@@ -54,6 +72,22 @@ class CFG:
     entry: int
     blocks: Dict[int, BasicBlock]
     loops: Tuple[Loop, ...]
+
+    @property
+    def decoded_instruction_count(self) -> int:
+        """Total decoded instructions across all basic blocks (excluding unknown spans)."""
+        count = 0
+        for block in self.blocks.values():
+            count += block.decoded_instruction_count
+        return count
+
+    @property
+    def unknown_span_count(self) -> int:
+        """Total coalesced unknown byte spans across all basic blocks."""
+        count = 0
+        for block in self.blocks.values():
+            count += block.unknown_span_count
+        return count
 
 
 def _compute_dominators(
@@ -235,7 +269,13 @@ def format_cfg(
                 block_to_loops[b] = []
             block_to_loops[b].append(loop.header)
 
-    lines.append(f"; CFG blocks={len(cfg.blocks)} loops={len(cfg.loops)}")
+    cfg_hdr = (
+        f"; CFG blocks={len(cfg.blocks)} loops={len(cfg.loops)} "
+        f"insts={cfg.decoded_instruction_count}"
+    )
+    if cfg.unknown_span_count > 0:
+        cfg_hdr = f"{cfg_hdr} unknown_spans={cfg.unknown_span_count}"
+    lines.append(cfg_hdr)
     if cfg.loops:
         lines.append("; Loops:")
         for loop in cfg.loops:
@@ -251,13 +291,17 @@ def format_cfg(
         block = cfg.blocks[b_start]
         pred_str = ", ".join(f"0x{p:04x}" for p in block.predecessors) or "-"
         succ_str = ", ".join(f"0x{s:04x}" for s in block.successors) or "-"
-        loop_headers = block_to_loops.get(b_start, [])
+        loop_headers = block_to_loops[b_start] if b_start in block_to_loops else []
         loop_note = ""
         if loop_headers:
             loop_note = " loops=[" + ", ".join(f"0x{h:04x}" for h in loop_headers) + "]"
+        unk_note = ""
+        if block.unknown_span_count > 0:
+            unk_note = f", unknown_spans={block.unknown_span_count}"
         lines.append("")
         lines.append(
             f"block_0x{b_start:04x} (0x{block.start:04x}..0x{block.end:04x}, "
+            f"insts={block.decoded_instruction_count}{unk_note}, "
             f"preds=[{pred_str}], succs=[{succ_str}]{loop_note}):"
         )
         for inst in block.instructions:

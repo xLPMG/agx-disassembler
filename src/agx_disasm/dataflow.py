@@ -72,14 +72,15 @@ class LoopSummary:
         header: Byte offset of the loop header basic block.
         back_edges: Sorted tuple of source block offsets branching back to ``header``.
         blocks: Sorted tuple of block start offsets belonging to the natural loop.
-        instruction_count: Total decoded instructions across ``blocks``.
+        instruction_count: Total decoded instructions across ``blocks`` (excluding unknown spans).
         total_bytes: Total instruction byte length across ``blocks``.
-        kind_counts: Instruction count grouped by ``Instruction.kind``.
-        mnemonic_counts: Instruction count grouped by ``Instruction.mnemonic``.
+        kind_counts: Decoded instruction count grouped by ``Instruction.kind``.
+        mnemonic_counts: Decoded instruction count grouped by ``Instruction.mnemonic``.
         peak_half_regs: Maximum ``peak_half_regs`` observed across blocks in the loop.
         peak_regs: Maximum ``peak_regs`` observed across blocks in the loop.
         live_in_half_regs: Number of GPR half-slots live on entry to the loop header.
         uniform_regs_read: Sorted tuple of 32-bit uniform register indices read in the loop.
+        unknown_span_count: Number of coalesced unknown byte spans inside ``blocks``.
     """
 
     header: int
@@ -93,6 +94,7 @@ class LoopSummary:
     peak_regs: int
     live_in_half_regs: int
     uniform_regs_read: Tuple[int, ...]
+    unknown_span_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -371,6 +373,7 @@ def _summarize_loop(
     block_liveness: Dict[int, BlockLiveness],
 ) -> LoopSummary:
     inst_count = 0
+    unknown_spans = 0
     total_bytes = 0
     raw_kind_counts: Dict[str, int] = {}
     raw_mnemonic_counts: Dict[str, int] = {}
@@ -390,8 +393,11 @@ def _summarize_loop(
                 peak_full = bl.peak_regs
 
         for inst in block.instructions:
-            inst_count += 1
             total_bytes += len(inst.raw)
+            if inst.is_unknown:
+                unknown_spans += 1
+                continue
+            inst_count += 1
             if inst.kind in raw_kind_counts:
                 raw_kind_counts[inst.kind] += 1
             else:
@@ -426,6 +432,7 @@ def _summarize_loop(
         peak_regs=peak_full,
         live_in_half_regs=live_in_half,
         uniform_regs_read=tuple(sorted(uniform_indices)),
+        unknown_span_count=unknown_spans,
     )
 
 
@@ -803,6 +810,7 @@ def to_json_dict(
                 "back_edges": list(summary.back_edges),
                 "blocks": list(summary.blocks),
                 "instruction_count": summary.instruction_count,
+                "unknown_span_count": summary.unknown_span_count,
                 "total_bytes": summary.total_bytes,
                 "kind_counts": summary.kind_counts,
                 "mnemonic_counts": summary.mnemonic_counts,
@@ -830,7 +838,8 @@ def to_json_dict(
             "decoded_bytes": result.decoded_bytes,
             "unknown_bytes": result.unknown_bytes,
             "coverage_pct": result.coverage_pct,
-            "instruction_count": len(result.instructions),
+            "instruction_count": result.decoded_instruction_count,
+            "unknown_span_count": result.unknown_span_count,
             "invalid_branch_targets": bad_branches,
         },
         "instructions": instructions_list,

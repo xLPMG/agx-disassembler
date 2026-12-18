@@ -218,6 +218,8 @@ def _format_uniform_ranges(indices: Sequence[int]) -> str:
 def _count_instruction_kinds(result: DecodeResult) -> Dict[str, int]:
     raw_counts: Dict[str, int] = {}
     for inst in result.instructions:
+        if inst.is_unknown:
+            continue
         if inst.kind in raw_counts:
             raw_counts[inst.kind] += 1
         else:
@@ -263,13 +265,18 @@ def format_kernel_summary(
 
     block_word = "block" if len(cfg.blocks) == 1 else "blocks"
     loop_word = "loop" if len(cfg.loops) == 1 else "loops"
+    unk_spans_suffix = (
+        f", unknown_spans={result.unknown_span_count}"
+        if result.unknown_span_count > 0
+        else ""
+    )
     lines: List[str] = [
         f"KERNEL: {label} ({binary.arch})",
         f"  source: {binary.source_path}",
         (
-            f"  code: {len(result.instructions)} insts, {result.total_bytes}B "
-            f"(coverage={result.coverage_pct:.1f}%, unknown={result.unknown_bytes}B, "
-            f"bad_branches={len(result.invalid_branch_targets)})"
+            f"  code: {result.decoded_instruction_count} insts, {result.total_bytes}B "
+            f"(coverage={result.coverage_pct:.1f}%, unknown={result.unknown_bytes}B"
+            f"{unk_spans_suffix}, bad_branches={len(result.invalid_branch_targets)})"
         ),
         f"  cfg: {len(cfg.blocks)} {block_word}, {len(cfg.loops)} {loop_word}",
         f"  kinds: {kinds_str}",
@@ -528,9 +535,13 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                     print(format_preamble(pre, show_hex=show_hex))
                     print()
             cfg = build_cfg(result)
-            print(
-                f"; source={binary.source_path} arch={binary.arch} coverage={result.coverage_pct:.1f}%"
+            src_hdr = (
+                f"; source={binary.source_path} arch={binary.arch} "
+                f"insts={result.decoded_instruction_count} coverage={result.coverage_pct:.1f}%"
             )
+            if result.unknown_span_count > 0:
+                src_hdr = f"{src_hdr} unknown_spans={result.unknown_span_count}"
+            print(src_hdr)
             if args.cfg or args.loops:
                 print(
                     format_cfg(
