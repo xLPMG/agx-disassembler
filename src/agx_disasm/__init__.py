@@ -13,6 +13,7 @@ from agx_disasm.dataflow import (
 )
 from agx_disasm.decoder import DecodeResult, Instruction, decode, format_disassembly
 from agx_disasm.diff import (
+    DiffGranularity,
     KernelDiff,
     KernelMetrics,
     LoopComparison,
@@ -116,6 +117,7 @@ __all__ = [
     "DecodeResult",
     "DecodedOperands",
     "DefUseEdge",
+    "DiffGranularity",
     "FlatBuffer",
     "G15S_ISA",
     "G16S_ISA",

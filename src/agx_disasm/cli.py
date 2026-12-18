@@ -20,7 +20,12 @@ from agx_disasm.dataflow import (
     to_json_dict,
 )
 from agx_disasm.decoder import DecodeResult, decode, format_disassembly
-from agx_disasm.diff import compare_kernels, diff_to_dict, format_kernel_diff
+from agx_disasm.diff import (
+    DiffGranularity,
+    compare_kernels,
+    diff_to_dict,
+    format_kernel_diff,
+)
 from agx_disasm.macho import KernelBinary, extract_kernel, extract_kernels, list_kernels
 from agx_disasm.metadata import (
     PipelineMetadata,
@@ -658,7 +663,12 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         entry=args.entry_b,
         msl=args.msl,
     )
-    diff = compare_kernels(bin_a, bin_b)
+    granularity: DiffGranularity = "kind"
+    if args.by_mnemonic:
+        granularity = "mnemonic"
+    elif args.by_subop:
+        granularity = "subop"
+    diff = compare_kernels(bin_a, bin_b, granularity=granularity)
     if args.json:
         print(json.dumps(diff_to_dict(diff), indent=2, sort_keys=True))
     else:
@@ -857,6 +867,17 @@ def build_parser() -> argparse.ArgumentParser:
         default="4.0",
         choices=_SUPPORTED_MSL_VERSIONS,
         help="MSL language version when compiling .metal inputs (default: 4.0).",
+    )
+    diff_gran_group = diff_parser.add_mutually_exclusive_group()
+    diff_gran_group.add_argument(
+        "--by-mnemonic",
+        action="store_true",
+        help="Include per-mnemonic instruction count deltas (kernel-wide and per-loop).",
+    )
+    diff_gran_group.add_argument(
+        "--by-subop",
+        action="store_true",
+        help="Include per-subop (mnemonic/subop) instruction count deltas (kernel-wide and per-loop).",
     )
     diff_parser.add_argument("--json", action="store_true", help="Emit comparison as JSON.")
     diff_parser.set_defaults(func=_cmd_diff)

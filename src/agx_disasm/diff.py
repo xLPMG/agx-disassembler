@@ -1,6 +1,6 @@
 """Side-by-side static metric comparison between two compiled AGX compute kernels."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from agx_disasm.cfg import CFG, build_cfg
@@ -14,8 +14,18 @@ from agx_disasm.metadata import (
     extract_metadata,
 )
 from agx_disasm.scoreboard import LoopStallSummary, ScoreboardResult, analyze_scoreboard
+from agx_disasm.stats import count_instructions
 
-MetricSection = Literal["metadata", "code", "kinds", "dataflow", "stalls"]
+DiffGranularity = Literal["kind", "mnemonic", "subop"]
+MetricSection = Literal[
+    "metadata",
+    "code",
+    "kinds",
+    "mnemonics",
+    "subops",
+    "dataflow",
+    "stalls",
+]
 
 
 @dataclass(frozen=True)
@@ -39,6 +49,8 @@ class LoopMetrics:
         avg_distance: Mean producer-to-consumer instruction distance, or ``None``.
         high_stall_count: Number of high-severity stall dependencies inside the loop.
         loop_carried_deps: Number of loop-carried async dependencies.
+        mnemonic_counts: Decoded instruction counts grouped by ``Instruction.mnemonic``.
+        subop_counts: Decoded instruction counts grouped by ``subop_label(inst)``.
     """
 
     header: int
@@ -57,6 +69,8 @@ class LoopMetrics:
     avg_distance: Optional[float]
     high_stall_count: int
     loop_carried_deps: int
+    mnemonic_counts: Dict[str, int] = field(default_factory=dict)
+    subop_counts: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -97,6 +111,8 @@ class KernelMetrics:
         max_in_flight: Peak concurrent in-flight async operations.
         high_stalls: Total high-severity static stall dependencies.
         loops: Ordered tuple of per-loop metric snapshots.
+        mnemonic_counts: Kernel-wide instruction counts grouped by ``Instruction.mnemonic``.
+        subop_counts: Kernel-wide instruction counts grouped by ``subop_label(inst)``.
     """
 
     label: str
@@ -132,6 +148,8 @@ class KernelMetrics:
     max_in_flight: int
     high_stalls: int
     loops: Tuple[LoopMetrics, ...]
+    mnemonic_counts: Dict[str, int] = field(default_factory=dict)
+    subop_counts: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -179,27 +197,14 @@ class KernelDiff:
         b: Extracted metrics for the candidate kernel (B).
         deltas: Ordered tuple of scalar ``MetricDelta`` rows.
         loop_comparisons: Ordered tuple of paired ``LoopComparison`` entries.
+        granularity: Instruction count breakdown granularity (``"kind"``, ``"mnemonic"``, or ``"subop"``).
     """
 
     a: KernelMetrics
     b: KernelMetrics
     deltas: Tuple[MetricDelta, ...]
     loop_comparisons: Tuple[LoopComparison, ...]
-
-
-def _count_kinds(result: DecodeResult) -> Dict[str, int]:
-    raw_counts: Dict[str, int] = {}
-    for inst in result.instructions:
-        if inst.is_unknown:
-            continue
-        if inst.kind in raw_counts:
-            raw_counts[inst.kind] += 1
-        else:
-            raw_counts[inst.kind] = 1
-    ordered: Dict[str, int] = {}
-    for key in sorted(raw_counts):
-        ordered[key] = raw_counts[key]
-    return ordered
+    granularity: DiffGranularity = "kind"
 
 
 def extract_kernel_metrics(
@@ -276,9 +281,12 @@ def extract_kernel_metrics(
                 avg_distance=l_avg,
                 high_stall_count=l_high,
                 loop_carried_deps=l_carried,
+                mnemonic_counts=dict(summary.mnemonic_counts),
+                subop_counts=dict(summary.subop_counts),
             )
         )
 
+    kernel_scope = count_instructions(dec.instructions, label="kernel")
     label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
     return KernelMetrics(
         label=label,
@@ -302,7 +310,7 @@ def extract_kernel_metrics(
         invalid_branch_count=len(dec.invalid_branch_targets),
         block_count=len(graph.blocks),
         loop_count=len(graph.loops),
-        kind_counts=_count_kinds(dec),
+        kind_counts=kernel_scope.kind_counts(),
         peak_regs=dataflow.peak_regs,
         peak_half_regs=dataflow.peak_half_regs,
         max_gpr_index=dataflow.max_gpr_index,
@@ -314,6 +322,8 @@ def extract_kernel_metrics(
         max_in_flight=sb.max_in_flight,
         high_stalls=sb.high_stall_count,
         loops=tuple(loops),
+        mnemonic_counts=kernel_scope.mnemonic_counts(),
+        subop_counts=kernel_scope.subop_counts(),
     )
 
 
@@ -345,16 +355,26 @@ def _make_delta(
 def compare_kernels(
     a: Union[KernelBinary, KernelMetrics],
     b: Union[KernelBinary, KernelMetrics],
+    granularity: DiffGranularity = "kind",
 ) -> KernelDiff:
     """Compare two compiled kernels (or pre-extracted ``KernelMetrics``) side-by-side.
 
     Args:
         a: Baseline kernel binary or metrics snapshot.
         b: Candidate kernel binary or metrics snapshot.
+        granularity: Instruction count breakdown granularity: ``"kind"`` (default),
+            ``"mnemonic"`` (adds ``[mnemonics]`` deltas), or ``"subop"`` (adds ``[subops]`` deltas).
 
     Returns:
         Populated ``KernelDiff`` containing metric deltas and loop comparisons.
+
+    Raises:
+        ValueError: If ``granularity`` is not one of ``"kind"``, ``"mnemonic"``, or ``"subop"``.
     """
+    if granularity not in ("kind", "mnemonic", "subop"):
+        raise ValueError(
+            f"Unsupported diff granularity {granularity!r} (expected kind, mnemonic, or subop)"
+        )
     ma = a if isinstance(a, KernelMetrics) else extract_kernel_metrics(a)
     mb = b if isinstance(b, KernelMetrics) else extract_kernel_metrics(b)
 
@@ -412,6 +432,19 @@ def compare_kernels(
         cnt_b = mb.kind_counts[kind] if kind in mb.kind_counts else 0
         deltas.append(_make_delta(kind, "kinds", cnt_a, cnt_b))
 
+    if granularity == "mnemonic":
+        all_mnems = sorted(set(ma.mnemonic_counts.keys()) | set(mb.mnemonic_counts.keys()))
+        for mnem in all_mnems:
+            cnt_a = ma.mnemonic_counts[mnem] if mnem in ma.mnemonic_counts else 0
+            cnt_b = mb.mnemonic_counts[mnem] if mnem in mb.mnemonic_counts else 0
+            deltas.append(_make_delta(mnem, "mnemonics", cnt_a, cnt_b))
+    elif granularity == "subop":
+        all_subops = sorted(set(ma.subop_counts.keys()) | set(mb.subop_counts.keys()))
+        for subop in all_subops:
+            cnt_a = ma.subop_counts[subop] if subop in ma.subop_counts else 0
+            cnt_b = mb.subop_counts[subop] if subop in mb.subop_counts else 0
+            deltas.append(_make_delta(subop, "subops", cnt_a, cnt_b))
+
     deltas.extend(
         [
             _make_delta("peak_regs", "dataflow", ma.peak_regs, mb.peak_regs),
@@ -439,6 +472,7 @@ def compare_kernels(
         b=mb,
         deltas=tuple(deltas),
         loop_comparisons=tuple(loop_comps),
+        granularity=granularity,
     )
 
 
@@ -499,22 +533,47 @@ def _format_opt_int_pair(a_val: Optional[int], b_val: Optional[int]) -> str:
     return f"{sa}->{sb}"
 
 
-def _format_single_loop(tag: str, lp: LoopMetrics) -> List[str]:
-    kind_parts: List[str] = []
-    for key in sorted(lp.kind_counts):
-        kind_parts.append(f"{key}={lp.kind_counts[key]}")
+def _format_count_map(counts: Dict[str, int]) -> str:
+    parts: List[str] = []
+    for key in sorted(counts):
+        parts.append(f"{key}={counts[key]}")
+    return ", ".join(parts) if parts else "none"
+
+
+def _format_count_map_delta(a_counts: Dict[str, int], b_counts: Dict[str, int]) -> str:
+    keys = sorted(set(a_counts.keys()) | set(b_counts.keys()))
+    parts: List[str] = []
+    for key in keys:
+        ka = a_counts[key] if key in a_counts else 0
+        kb = b_counts[key] if key in b_counts else 0
+        parts.append(f"{key} {_format_pair_delta(ka, kb)}")
+    return ", ".join(parts) if parts else "none"
+
+
+def _format_single_loop(
+    tag: str,
+    lp: LoopMetrics,
+    granularity: DiffGranularity = "kind",
+) -> List[str]:
     min_s = str(lp.min_distance) if lp.min_distance is not None else "none"
-    return [
+    rows: List[str] = [
         f"    {tag}: BB_0x{lp.header:04x} ({lp.block_count} blk, {lp.instruction_count} insts, {lp.total_bytes}B)",
         f"      regs:   peak_regs={lp.peak_regs}, peak_half={lp.peak_half_regs}, live_in_half={lp.live_in_half_regs}",
-        f"      kinds:  {', '.join(kind_parts) if kind_parts else 'none'}",
+        f"      kinds:  {_format_count_map(lp.kind_counts)}",
+    ]
+    if granularity == "mnemonic":
+        rows.append(f"      mnems:  {_format_count_map(lp.mnemonic_counts)}")
+    elif granularity == "subop":
+        rows.append(f"      subops: {_format_count_map(lp.subop_counts)}")
+    rows.append(
         (
             f"      stalls: async={lp.async_producers}, waits={lp.wait_points}, "
             f"barriers={lp.barrier_count}, max_in_flight={lp.max_in_flight}, "
             f"min_dist={min_s}, high_stalls={lp.high_stall_count}, "
             f"loop_carried={lp.loop_carried_deps}"
-        ),
-    ]
+        )
+    )
+    return rows
 
 
 def format_kernel_diff(
@@ -605,13 +664,17 @@ def format_kernel_diff(
                     f"peak_half {_format_pair_delta(la.peak_half_regs, lb.peak_half_regs)}, "
                     f"live_in_half {_format_pair_delta(la.live_in_half_regs, lb.live_in_half_regs)}"
                 )
-                l_kinds = sorted(set(la.kind_counts.keys()) | set(lb.kind_counts.keys()))
-                kind_strs: List[str] = []
-                for k in l_kinds:
-                    ka = la.kind_counts[k] if k in la.kind_counts else 0
-                    kb = lb.kind_counts[k] if k in lb.kind_counts else 0
-                    kind_strs.append(f"{k} {_format_pair_delta(ka, kb)}")
-                lines.append(f"    kinds:  {', '.join(kind_strs) if kind_strs else 'none'}")
+                lines.append(
+                    f"    kinds:  {_format_count_map_delta(la.kind_counts, lb.kind_counts)}"
+                )
+                if diff.granularity == "mnemonic":
+                    lines.append(
+                        f"    mnems:  {_format_count_map_delta(la.mnemonic_counts, lb.mnemonic_counts)}"
+                    )
+                elif diff.granularity == "subop":
+                    lines.append(
+                        f"    subops: {_format_count_map_delta(la.subop_counts, lb.subop_counts)}"
+                    )
                 lines.append(
                     f"    stalls: async {_format_pair_delta(la.async_producers, lb.async_producers)}, "
                     f"waits {_format_pair_delta(la.wait_points, lb.wait_points)}, "
@@ -623,10 +686,10 @@ def format_kernel_diff(
                 )
             elif la is not None:
                 lines.append(f"  Loop #{comp.index}  (only in A):")
-                lines.extend(_format_single_loop("A", la))
+                lines.extend(_format_single_loop("A", la, granularity=diff.granularity))
             elif lb is not None:
                 lines.append(f"  Loop #{comp.index}  (only in B):")
-                lines.extend(_format_single_loop("B", lb))
+                lines.extend(_format_single_loop("B", lb, granularity=diff.granularity))
 
     return "\n".join(lines)
 
@@ -638,6 +701,8 @@ def _loop_metrics_to_dict(lp: LoopMetrics) -> Dict[str, object]:
         "instruction_count": lp.instruction_count,
         "total_bytes": lp.total_bytes,
         "kind_counts": dict(lp.kind_counts),
+        "mnemonic_counts": dict(lp.mnemonic_counts),
+        "subop_counts": dict(lp.subop_counts),
         "peak_regs": lp.peak_regs,
         "peak_half_regs": lp.peak_half_regs,
         "live_in_half_regs": lp.live_in_half_regs,
@@ -679,6 +744,8 @@ def _kernel_metrics_to_dict(km: KernelMetrics) -> Dict[str, object]:
         "block_count": km.block_count,
         "loop_count": km.loop_count,
         "kind_counts": dict(km.kind_counts),
+        "mnemonic_counts": dict(km.mnemonic_counts),
+        "subop_counts": dict(km.subop_counts),
         "peak_regs": km.peak_regs,
         "peak_half_regs": km.peak_half_regs,
         "max_gpr_index": km.max_gpr_index,
@@ -724,6 +791,7 @@ def diff_to_dict(diff: KernelDiff) -> Dict[str, object]:
             }
         )
     return {
+        "granularity": diff.granularity,
         "a": _kernel_metrics_to_dict(diff.a),
         "b": _kernel_metrics_to_dict(diff.b),
         "deltas": delta_list,

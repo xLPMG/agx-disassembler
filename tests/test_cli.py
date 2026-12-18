@@ -511,6 +511,36 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["b"]["source_path"], "b.metal")
         self.assertGreater(len(payload["deltas"]), 5)
 
+        # --by-mnemonic and --by-subop flags
+        buf_mnem = io.StringIO()
+        with patch("agx_disasm.cli.extract_kernel", side_effect=[bin_a, bin_b]):
+            with contextlib.redirect_stdout(buf_mnem):
+                rc = cli.main(["diff", "--by-mnemonic", "base.archive", "cand.archive"])
+        self.assertEqual(rc, 0)
+        self.assertIn("[mnemonics]", buf_mnem.getvalue())
+        self.assertIn("device_load", buf_mnem.getvalue())
+
+        buf_sub = io.StringIO()
+        with patch("agx_disasm.cli.extract_kernel", side_effect=[bin_a, bin_b]):
+            with contextlib.redirect_stdout(buf_sub):
+                rc = cli.main(["diff", "--by-subop", "--json", "base.archive", "cand.archive"])
+        self.assertEqual(rc, 0)
+        sub_payload = json.loads(buf_sub.getvalue())
+        self.assertEqual(sub_payload["granularity"], "subop")
+        self.assertTrue(
+            any(
+                d["section"] == "subops" and d["name"] == "f32_alu/fmul32.imm"
+                for d in sub_payload["deltas"]
+            )
+        )
+
+        # --by-mnemonic and --by-subop are mutually exclusive
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main(["diff", "--by-mnemonic", "--by-subop", "a.archive", "b.archive"])
+        self.assertEqual(ctx.exception.code, 2)
+
     def test_disasm_counts_and_stats_subcommand(self) -> None:
         code = bytes.fromhex(
             "1ca01006"                      # get_sr r1, tid.x

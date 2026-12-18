@@ -265,6 +265,173 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(len(payload["loops"]), 2)
         self.assertIsNone(payload["loops"][1]["b"])
 
+    def test_compare_kernels_mnemonic_and_subop_granularity(self) -> None:
+        bin_a = _make_simple_binary("baseline")
+        bin_b = _make_load_store_binary("candidate")
+
+        diff_m = compare_kernels(bin_a, bin_b, granularity="mnemonic")
+        self.assertEqual(diff_m.granularity, "mnemonic")
+        mnem_rows = [row for row in diff_m.deltas if row.section == "mnemonics"]
+        by_name_m = {row.name: row for row in mnem_rows}
+        self.assertEqual(by_name_m["device_load"].a, 0)
+        self.assertEqual(by_name_m["device_load"].b, 1)
+        self.assertEqual(by_name_m["device_load"].delta, 1)
+        self.assertEqual(by_name_m["mov_imm8"].a, 1)
+        self.assertEqual(by_name_m["mov_imm8"].b, 0)
+        self.assertEqual(by_name_m["mov_imm8"].delta, -1)
+        self.assertEqual(by_name_m["f32_alu"].delta, 1)
+
+        text_m = format_kernel_diff(diff_m)
+        self.assertIn("[mnemonics]", text_m)
+        self.assertNotIn("[subops]", text_m)
+        self.assertIn("device_load", text_m)
+
+        diff_s = compare_kernels(bin_a, bin_b, granularity="subop")
+        self.assertEqual(diff_s.granularity, "subop")
+        subop_rows = [row for row in diff_s.deltas if row.section == "subops"]
+        by_name_s = {row.name: row for row in subop_rows}
+        self.assertEqual(by_name_s["f32_alu/fmul32.imm"].a, 0)
+        self.assertEqual(by_name_s["f32_alu/fmul32.imm"].b, 1)
+        self.assertEqual(by_name_s["f32_alu/fmul32.imm"].delta, 1)
+
+        text_s = format_kernel_diff(diff_s)
+        self.assertIn("[subops]", text_s)
+        self.assertNotIn("[mnemonics]", text_s)
+        self.assertIn("f32_alu/fmul32.imm", text_s)
+
+        payload_s = diff_to_dict(diff_s)
+        self.assertEqual(payload_s["granularity"], "subop")
+        self.assertEqual(payload_s["b"]["subop_counts"]["f32_alu/fmul32.imm"], 1)
+
+        # Loop-level mnemonic and subop comparison
+        lp_a = LoopMetrics(
+            header=0x40,
+            block_count=1,
+            instruction_count=4,
+            total_bytes=32,
+            kind_counts={"alu": 2, "mem": 1, "branch": 1},
+            peak_regs=4,
+            peak_half_regs=8,
+            live_in_half_regs=2,
+            async_producers=1,
+            wait_points=1,
+            barrier_count=0,
+            max_in_flight=1,
+            min_distance=1,
+            avg_distance=1.0,
+            high_stall_count=0,
+            loop_carried_deps=0,
+            mnemonic_counts={"device_load": 1, "f32_alu": 2, "jmp_exec_any": 1},
+            subop_counts={"device_load": 1, "f32_alu/fadd32": 2, "jmp_exec_any": 1},
+        )
+        lp_b = LoopMetrics(
+            header=0x40,
+            block_count=1,
+            instruction_count=5,
+            total_bytes=40,
+            kind_counts={"alu": 3, "mem": 1, "branch": 1},
+            peak_regs=4,
+            peak_half_regs=8,
+            live_in_half_regs=2,
+            async_producers=1,
+            wait_points=1,
+            barrier_count=0,
+            max_in_flight=1,
+            min_distance=1,
+            avg_distance=1.0,
+            high_stall_count=0,
+            loop_carried_deps=0,
+            mnemonic_counts={"device_load": 1, "f32_alu": 3, "jmp_exec_any": 1},
+            subop_counts={
+                "device_load": 1,
+                "f32_alu/fadd32": 1,
+                "f32_alu/ffma32": 2,
+                "jmp_exec_any": 1,
+            },
+        )
+        ma = KernelMetrics(
+            label="a",
+            source_path="a.metal",
+            arch="applegpu_g15s",
+            sha256="1",
+            gpr_count=8,
+            uniform_reg_count=8,
+            threadgroup_memory_bytes=0,
+            uses_dynamic_threadgroup_memory=False,
+            spill_bytes=0,
+            has_barrier=False,
+            max_total_threads_per_threadgroup=256,
+            binding_count=2,
+            preamble_active_bytes=None,
+            preamble_total_bytes=None,
+            instruction_count=4,
+            code_bytes=32,
+            unknown_bytes=0,
+            coverage_pct=100.0,
+            invalid_branch_count=0,
+            block_count=1,
+            loop_count=1,
+            kind_counts={"alu": 2, "mem": 1, "branch": 1},
+            peak_regs=4,
+            peak_half_regs=8,
+            max_gpr_index=3,
+            def_use_edge_count=4,
+            uniforms_read_count=2,
+            async_producers=1,
+            wait_points=1,
+            barriers=0,
+            max_in_flight=1,
+            high_stalls=0,
+            loops=(lp_a,),
+            mnemonic_counts=lp_a.mnemonic_counts,
+            subop_counts=lp_a.subop_counts,
+        )
+        mb = KernelMetrics(
+            label="b",
+            source_path="b.metal",
+            arch="applegpu_g15s",
+            sha256="2",
+            gpr_count=8,
+            uniform_reg_count=8,
+            threadgroup_memory_bytes=0,
+            uses_dynamic_threadgroup_memory=False,
+            spill_bytes=0,
+            has_barrier=False,
+            max_total_threads_per_threadgroup=256,
+            binding_count=2,
+            preamble_active_bytes=None,
+            preamble_total_bytes=None,
+            instruction_count=5,
+            code_bytes=40,
+            unknown_bytes=0,
+            coverage_pct=100.0,
+            invalid_branch_count=0,
+            block_count=1,
+            loop_count=1,
+            kind_counts={"alu": 3, "mem": 1, "branch": 1},
+            peak_regs=4,
+            peak_half_regs=8,
+            max_gpr_index=3,
+            def_use_edge_count=5,
+            uniforms_read_count=2,
+            async_producers=1,
+            wait_points=1,
+            barriers=0,
+            max_in_flight=1,
+            high_stalls=0,
+            loops=(lp_b,),
+            mnemonic_counts=lp_b.mnemonic_counts,
+            subop_counts=lp_b.subop_counts,
+        )
+        loop_txt_m = format_kernel_diff(compare_kernels(ma, mb, granularity="mnemonic"))
+        self.assertIn("mnems:  device_load 1->1 (0), f32_alu 2->3 (+1)", loop_txt_m)
+
+        loop_txt_s = format_kernel_diff(compare_kernels(ma, mb, granularity="subop"))
+        self.assertIn("f32_alu/fadd32 2->1 (-1), f32_alu/ffma32 0->2 (+2)", loop_txt_s)
+
+        with self.assertRaises(ValueError):
+            compare_kernels(bin_a, bin_b, granularity="invalid")  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()
