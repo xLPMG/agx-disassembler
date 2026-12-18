@@ -81,7 +81,7 @@ Limitations:
 - **Not a decompiler.** Outputs assembly, CFG/loops, liveness, and stall summaries rather than reconstructed MSL.
 - **Limited GPU slice table.** Only `applegpu_g15s` and `applegpu_g16s` are registered in `src/agx_disasm/macho.py`; other Apple GPU subtypes need their Mach-O subtype added and verified.
 - **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`) instead of being guessed.
-- **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing.
+- **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing. Any wait, including slot-specific `wait` instructions and read-back `mov` waits, currently drains every in-flight producer; per-slot draining via the decoded `producer_slot`/`wait_slots` is not implemented yet.
 - **No AIR bitcode disassembly.** AIR-only `.metallib` files without a compiled `applegpu_*` slice raise an error listing the functions inside.
 
 ## Testing

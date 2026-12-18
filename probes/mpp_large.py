@@ -3,7 +3,7 @@
 The 128x64 / execution_simdgroups<4> tile is compiled for f32, f16, and bf16 operands; the
 cooperative-destination variant mirrors generated 64x128 schedules. Together they exercise
 r32+ destinations, the long ``get_sr`` forms, ``icmp`` length variants, exec-compare register
-fields, and the 2-byte ``op06`` encoding found in real MPP GEMM kernels. The degenerate
+fields, and the 2-byte ``wait`` encoding found in real MPP GEMM kernels. The degenerate
 K=0 tile (``k0_64x32_sg4_f16``) zero-fills C and exercises ``exec_ctrl`` and flagged ``mov_imm32``.
 """
 

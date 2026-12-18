@@ -284,7 +284,7 @@ class G15sIsaTests(unittest.TestCase):
             "2f00560c030492400200"          # sfu floor r6, r1
             "470456020300042c1a00"          # simd_shuffle r1, r0
             "bf11540403081403"              # simd_reduce r2, r2
-            "6711540000800100004200002000"  # device_atomic r64, val=r0, base=u0:u1
+            "6711540000800100004200002000"  # device_atomic add r64, val=r3, base=u0:u1, idx=imm(0x0)
             "2c8019a500200000"              # mov r2, r64 (atomic result read-back)
             "67035602040200001c00004c"      # threadgroup_atomic val=r1, base=u2, idx=r0h
             "17175404030c00482202"          # alu_17_ext r2l, src0=r3l
@@ -312,7 +312,8 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(res.instructions[6].reads, (reg_r(2),))
         self.assertEqual(res.instructions[6].writes, (reg_r(2),))
         self.assertEqual(res.instructions[7].mnemonic, "device_atomic")
-        self.assertEqual(res.instructions[7].reads, (reg_r(0), reg_u(0, width=64)))
+        self.assertEqual(res.instructions[7].subop, "add")
+        self.assertEqual(res.instructions[7].reads, (reg_r(3), reg_u(0, width=64)))
         self.assertEqual(res.instructions[7].writes, (reg_r(64),))
         self.assertEqual(res.instructions[8].mnemonic, "mov")
         self.assertEqual(res.instructions[8].reads, (reg_r(64),))
@@ -412,7 +413,7 @@ class G15sIsaTests(unittest.TestCase):
             "0a1c2b81060080020000"  # icmp, byte 2 0x2b -> 10B (mm128x64_sg4_f32)
             "0ff55721"  # if_icmp with bit 16 (mm128x64_sg4_f32)
             "8f845722"  # while_icmp with bit 16 (mm128x64_sg4_f32)
-            "06f0"  # op06 (mm128x64_sg4_f32)
+            "06f0"  # wait on scoreboard slots 3-6 (mm128x64_sg4_f32)
             "2701540c031c1430f0150900"  # asr r6, r7, 0x5, 12B immediate form (mm128x64_sg4_f32 preamble)
             "4481260000000000"  # mov_imm32 r4l, 0x1 with bit-18 flag (k0_64x32_sg4_f16)
             "0f000400000000000000"  # exec_ctrl, no branch target (k0_64x32_sg4_f16)
@@ -434,7 +435,7 @@ class G15sIsaTests(unittest.TestCase):
                 ("icmp", 10),
                 ("if_icmp", 4),
                 ("while_icmp", 4),
-                ("op06", 2),
+                ("wait", 2),
                 ("asr", 12),
                 ("mov_imm32", 8),
                 ("exec_ctrl", 10),
@@ -450,7 +451,7 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[3].operands, "r31, 0x20, b19")
         self.assertEqual(insts[4].operands, "r30l, r82l")
         self.assertEqual(insts[5].operands, "r21l, r93l")
-        self.assertEqual(insts[10].operands, "mask=0xf0")
+        self.assertEqual(insts[10].operands, "slots=3,4,5,6")
         self.assertEqual(insts[11].operands, "r6, r7, 0x5")
         self.assertEqual(insts[12].operands, "r4l, 0x1, b18")
         self.assertIsNone(insts[13].branch_target)
@@ -488,25 +489,115 @@ class G15sIsaTests(unittest.TestCase):
         ):
             self.assertIsNone(G15S_ISA.match(bytes.fromhex(hex_str), 0), hex_str)
 
-    def test_device_atomic_return_register_tracks_byte3(self) -> None:
-        # probes.atomics atomic_ret_hp96 / atomic_ret_hp100: rN is zeroed before the atomic and the
-        # fetched old value is read back from r(N+64).
+    def test_device_atomic_return_value_index_and_op_fields(self) -> None:
+        # probes.atomics: the old value returns in r(64 + byte3), val is bits 47-53, idx bits 55-61.
         stream = (
-            "6711541000802f00004204002000"  # device_atomic r80, val=r16, base=u0:u1
-            "3ca0090100200000"              # mov r3, r80
-            "6711546500000100004200002000"  # device_atomic r101, val=r37, base=u0:u1
-            "3cca19a502200000"              # mov r3, r101
+            "6711541000802f00004204002000"  # atomic_ret_hp96: add r80, val=r95, idx=imm(0x4), slot 1
+            "6711546500000100004200002000"  # atomic_ret_hp100: add r101, val=r2, idx=imm(0x0)
+            "6701560000808182010200006002"  # atomic_val_lane_w: add r64, val=r3 (q.w), idx=r5
+            "6711540000008181010200006002"  # atomic_val_exception: add r64, val=r2, idx=r3
+            "6701560000000081000200006402"  # atomic_op_cas_u32: cas reads desired r0, expected r1
+            "6701560000008080000200007a02"  # atomic_op_min_u32
+            "6701560000008080014000006002"  # atomic_noret: no producer slot
+            "67115400008001e2044200000000"  # atomic_imm_off_20000: unverified large-offset form
+            "6701560000008040000200006002"  # synthetic: unverified addr mode bits 62-63 = 0b01
             "0e000000"
         )
         res = _decode_hex(stream)
         self.assertEqual(res.unknown_bytes, 0)
         insts = res.instructions
-        self.assertEqual(insts[0].reads, (reg_r(16), reg_u(0, width=64)))
+        self.assertEqual(insts[0].operands, "add r80, val=r95, base=u0:u1, idx=imm(0x4)")
+        self.assertEqual(insts[0].reads, (reg_r(95), reg_u(0, width=64)))
         self.assertEqual(insts[0].writes, (reg_r(80),))
-        self.assertEqual(insts[1].reads, (reg_r(80),))
-        self.assertEqual(insts[2].reads[0], reg_r(37))
-        self.assertEqual(insts[2].writes, (reg_r(101),))
-        self.assertEqual(insts[3].reads, (reg_r(101),))
+        self.assertEqual(insts[0].immediates, (Immediate(value=4, width=16),))
+        assert insts[0].sync is not None
+        self.assertEqual(insts[0].sync.producer_slot, 1)
+        self.assertEqual(insts[1].reads[0], reg_r(2))
+        self.assertEqual(insts[1].writes, (reg_r(101),))
+        self.assertEqual(insts[2].reads, (reg_r(3), reg_u(0, width=64), reg_r(5)))
+        self.assertEqual(insts[2].immediates, ())
+        self.assertEqual(insts[3].operands, "add r64, val=r2, base=u0:u1, idx=r3")
+        self.assertEqual(insts[3].reads, (reg_r(2), reg_u(0, width=64), reg_r(3)))
+        self.assertEqual(insts[4].subop, "cas")
+        self.assertEqual(insts[4].reads, (reg_r(0, count=2), reg_u(0, width=64), reg_r(2)))
+        self.assertEqual(insts[5].subop, "umin")
+        assert insts[6].sync is not None
+        self.assertIsNone(insts[6].sync.producer_slot)
+        self.assertEqual(insts[6].writes, ())
+        self.assertEqual(insts[6].operands, "add val=r0, base=u0:u1, idx=r1")
+        self.assertEqual(insts[7].subop, "")
+        self.assertEqual(insts[7].reads, (reg_u(0, width=64),))
+        self.assertEqual(insts[7].operands, "r64, base=u0:u1, ctrl=0x4204e20180")
+        self.assertEqual(insts[8].subop, "")
+        self.assertEqual(insts[8].reads, (reg_u(0, width=64),))
+        self.assertEqual(insts[8].operands, "r64, base=u0:u1, ctrl=0x26000000200408000")
+
+    def test_wait_slots_and_atomic_read_back_waits(self) -> None:
+        # probes.atomics atomic_wait_hp*: wait byte-1 bits 2-7 and read-back mov bits 45-47/61-63
+        # both select scoreboard slots 1-6.
+        stream = (
+            "0640"  # wait slots=5
+            "2c8019a500200000"  # mov r2, r64: waits on slot 1 (bit 45)
+            "0c80192500400000"  # mov r0, r64: slot 2 (bit 46)
+            "bc88494500800010"  # mov r27, r68: slot 3 (bit 47, atomic_wait_hp90_a6) + bit 60
+            "ec8a590300000030"  # mov r30, r69: slot 4 (bit 61) + unverified bit 60
+            "cc8c592100000090"  # mov r28, r70: slot 6 (bit 63) + unverified bit 60
+            "0c8010a5"  # mov r0, r64 (4B form carries no wait)
+            "5ca2090102000000"  # mov r5, r81 (8B form with zero wait/unverified tail, mov_gpr_hi)
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual((insts[0].mnemonic, insts[0].kind, insts[0].operands), ("wait", "sync", "slots=5"))
+        expected_slots = [(5,), (1,), (2,), (3,), (4,), (6,)]
+        for index in range(len(expected_slots)):
+            sync = insts[index].sync
+            assert sync is not None
+            self.assertEqual(sync.wait_slots, expected_slots[index])
+            self.assertEqual(sync.wait_mask, 1 << expected_slots[index][0])
+        assert insts[4].sync is not None
+        self.assertEqual(insts[4].sync.unverified_bits, 0x1000)
+        self.assertIsNone(insts[6].sync)
+        self.assertIsNone(insts[7].sync)
+
+    def test_atomic_return_register_zeroing_forms(self) -> None:
+        # probes.atomics: 32-bit zero-form mov bit 25 and register constant-zero bitop bit 37
+        # target r(N+64); constant-zero bitop omits dummy source reads.
+        stream = (
+            "4b000002"  # mov r68, 0x0 (atomic_ret_hp92)
+            "0b000600200000140000"  # bitop lut0x0 r64 (atomic_val_lane_x keeps r0 intact)
+            "5b008600201000000000"  # bitop lut0x0 r101 (atomic_ret_hp100)
+            "ab004600001000000000"  # bitop lut0x0 r26 without bit 37 (mm128x64_sg4_f32)
+            "4b830700220000100000"  # bitop lut0xc r4, r1 with bit 37 keeps its plain dst
+            "43000002"  # synthetic: 16-bit zero-form mov with bit 25 keeps plain dst
+            "03000600200000000000"  # synthetic: 16-bit lut0x0 with bit 37 keeps plain dst
+            "0b000600300000000000"  # synthetic: imm-flagged lut0x0 with bit 37 keeps plain dst
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        writes = []
+        for inst in res.instructions[:8]:
+            writes.append(inst.writes)
+        self.assertEqual(
+            writes,
+            [
+                (reg_r(68),),
+                (reg_r(64),),
+                (reg_r(101),),
+                (reg_r(26),),
+                (reg_r(4),),
+                (reg_r(4, width=16, half="l"),),
+                (reg_r(0, width=16, half="l"),),
+                (reg_r(0),),
+            ],
+        )
+        self.assertEqual(res.instructions[0].operands, "r68, 0x0")
+        self.assertEqual(res.instructions[1].operands, "lut0x0 r64")
+        self.assertEqual(res.instructions[1].reads, ())
+        self.assertEqual(res.instructions[3].operands, "lut0x0 r26")
+        self.assertEqual(res.instructions[3].reads, ())
 
     def test_fimm_and_extra_special_registers(self) -> None:
         stream = (

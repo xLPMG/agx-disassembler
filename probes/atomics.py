@@ -1,8 +1,15 @@
 """Differential probes for device and threadgroup atomic operations.
 
 The ``atomic_ret_hp*`` probes keep ``N`` loaded values live across device atomics so the compiler
-moves the atomic's register operand (byte 3) off r0; the fetched old value is then read back from
+moves the atomic's return register (byte 3) off r64; the fetched old value is then read back from
 a different r64+ register, which isolates the return-register encoding.
+
+The per-thread-address probes defeat the simdgroup-reduction rewrite of uniform-address atomics so
+each lane issues its own atomic: ``atomic_op_*`` differ only in the operation, ``atomic_val_lane_*``
+only in which ``uint4`` lane (r0..r3) is the value, ``atomic_imm_off_*`` only in the immediate byte
+offset, and ``atomic_wait_hp*`` keep atomic results parked in r64+ across ``pop_exec`` so the
+compiler emits explicit scoreboard waits for every producer slot. ``atomic_noret_hp96`` keeps ``r64``
+live across a no-return (slot 0) atomic to confirm that register is not clobbered.
 """
 
 from typing import Dict, Tuple
@@ -13,14 +20,71 @@ using namespace metal;
 """
 
 
-def _atomic_pressure_probe(count: int, atomics: int) -> str:
+def _per_thread_atomic(elem: str, op: str) -> str:
+    if op == "compare_exchange":
+        body = f"""    {elem} expected = e[tid];
+    bool ok = atomic_compare_exchange_weak_explicit(&buf[tid], &expected, v, memory_order_relaxed,
+                                                    memory_order_relaxed);
+    out[tid] = expected + ({elem})(ok ? 1 : 0);"""
+    else:
+        body = f"    out[tid] = atomic_{op}_explicit(&buf[tid], v, memory_order_relaxed);"
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic<{elem}>* buf [[buffer(0)]],
+                  device const {elem}* val [[buffer(1)]],
+                  device const {elem}* e [[buffer(2)]],
+                  device {elem}* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    {elem} v = val[tid];
+{body}
+}}
+"""
+    )
+
+
+def _lane_atomic(value: str, index: str) -> str:
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device const uint4* in [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint4 q = in[tid];
+    uint a = atomic_fetch_add_explicit(&acc[{index}], {value}, memory_order_relaxed);
+    out[tid] = a + q.x * 3u + q.y * 5u + q.z * 7u + q.w * 11u;
+}}
+"""
+    )
+
+
+def _imm_offset_atomic(element: int) -> str:
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  device const uint* in [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint v = in[tid];
+    out[tid] = atomic_fetch_add_explicit(&acc[{element}], v, memory_order_relaxed) * 3u + v;
+}}
+"""
+    )
+
+
+def _atomic_pressure_probe(count: int, atomics: int, discard: bool = False) -> str:
     fetches = []
     uses = []
     for index in range(atomics):
-        fetches.append(
-            f"    uint a{index} = atomic_fetch_add_explicit(&acc[{index}], v[{index}], memory_order_relaxed);"
-        )
-        uses.append(f"a{index} * {index + 3}u")
+        if discard:
+            fetches.append(
+                f"    atomic_fetch_add_explicit(&acc[{index}], v[{index}], memory_order_relaxed);"
+            )
+        else:
+            fetches.append(
+                f"    uint a{index} = atomic_fetch_add_explicit(&acc[{index}], v[{index}], memory_order_relaxed);"
+            )
+            uses.append(f"a{index} * {index + 3}u")
+    init_sum = " + ".join(uses) if uses else "0u"
     return (
         _HEADER
         + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
@@ -30,7 +94,7 @@ def _atomic_pressure_probe(count: int, atomics: int) -> str:
     uint v[{count}];
     for (int i = 0; i < {count}; i++) v[i] = in[tid * {count} + i];
 {chr(10).join(fetches)}
-    uint s = {" + ".join(uses)};
+    uint s = {init_sum};
     for (int i = 0; i < {count}; i++) s += v[i] * (0x1001u + i * 0x111u);
     out[tid] = s;
 }}
@@ -132,4 +196,72 @@ PROBES: Dict[str, Tuple[str, str]] = {
     "atomic_ret_hp92": ("probe", _atomic_pressure_probe(92, 3)),
     "atomic_ret_hp96": ("probe", _atomic_pressure_probe(96, 1)),
     "atomic_ret_hp100": ("probe", _atomic_pressure_probe(100, 1)),
+    "atomic_noret": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    atomic_fetch_add_explicit(&buf[tid], val[tid], memory_order_relaxed);
 }
+""",
+    ),
+    "atomic_self_idx": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device const uint4* in [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint4 q = in[tid];
+    uint x = q.x & 1023u;
+    uint a = atomic_fetch_add_explicit(&acc[x], x, memory_order_relaxed);
+    out[tid] = a + q.x * 3u + q.y * 5u + q.z * 7u + q.w * 11u;
+}
+""",
+    ),
+    "atomic_val_exception": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint v = val[tid];
+    uint w = val[tid + 100u];
+    uint a = atomic_fetch_add_explicit(&buf[tid], v, memory_order_relaxed);
+    uint b = atomic_fetch_add_explicit(&buf[tid + 7u], w, memory_order_relaxed);
+    out[tid] = a ^ (b * 3u);
+}
+""",
+    ),
+    "atomic_wait_hp90_a4": ("probe", _atomic_pressure_probe(90, 4)),
+    "atomic_wait_hp90_a5": ("probe", _atomic_pressure_probe(90, 5)),
+    "atomic_wait_hp90_a6": ("probe", _atomic_pressure_probe(90, 6)),
+    "atomic_wait_hp92_a5": ("probe", _atomic_pressure_probe(92, 5)),
+    "atomic_wait_hp94_a3": ("probe", _atomic_pressure_probe(94, 3)),
+    "atomic_noret_hp96": ("probe", _atomic_pressure_probe(96, 1, discard=True)),
+}
+
+_OP_PROBES = (
+    ("add_u32", "uint", "fetch_add"),
+    ("sub_u32", "uint", "fetch_sub"),
+    ("min_u32", "uint", "fetch_min"),
+    ("max_u32", "uint", "fetch_max"),
+    ("min_i32", "int", "fetch_min"),
+    ("max_i32", "int", "fetch_max"),
+    ("and_u32", "uint", "fetch_and"),
+    ("or_u32", "uint", "fetch_or"),
+    ("xor_u32", "uint", "fetch_xor"),
+    ("xchg_u32", "uint", "exchange"),
+    ("cas_u32", "uint", "compare_exchange"),
+    ("add_f32", "float", "fetch_add"),
+)
+for _name, _elem, _op in _OP_PROBES:
+    PROBES[f"atomic_op_{_name}"] = ("probe", _per_thread_atomic(_elem, _op))
+
+for _lane in ("x", "y", "z", "w"):
+    PROBES[f"atomic_val_lane_{_lane}"] = ("probe", _lane_atomic(f"q.{_lane}", "tid + 7u"))
+
+for _element in (1, 63, 1000, 20000):
+    PROBES[f"atomic_imm_off_{_element}"] = ("probe", _imm_offset_atomic(_element))

@@ -1,5 +1,6 @@
 """Empirically verified instruction table for applegpu_g15s (M3 Pro)."""
 
+from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 from agx_disasm.isa.base import (
@@ -166,6 +167,41 @@ def _decode_get_sr_operands(data: bytes, offset: int) -> DecodedOperands:
     )
 
 
+def _slot_wait_sync(slot_mask: int, raw_sync_bits: int, unverified_bits: int) -> SyncInfo:
+    """Build a wait on scoreboard slots 1-6 from a mask with bit ``s`` set for slot ``s``.
+
+    Note that ``wait_mask`` uses ``1 << slot`` (e.g. ``0x6`` for slots 1-2), which overlaps
+    numerically with ``_float_alu_sync``'s raw 3-bit wait codes (``0x01``, ``0x06``); consumers
+    distinguishing slot waits should inspect ``wait_slots``.
+    """
+    slots: List[int] = []
+    for slot in range(1, 7):
+        if (slot_mask & (1 << slot)) != 0:
+            slots.append(slot)
+    return SyncInfo(
+        wait_mask=slot_mask,
+        wait_slots=tuple(slots),
+        raw_sync_bits=raw_sync_bits,
+        unverified_bits=unverified_bits,
+    )
+
+
+def _mov_gpr_sync(raw: bytes) -> Optional[SyncInfo]:
+    """Decode scoreboard-slot waits from the 8-byte GPR ``mov`` tail.
+
+    Bits 45-47 wait on slots 1-3 and bits 61-63 on slots 4-6 (``probes.atomics`` read-backs of
+    ``device_atomic`` results); byte-7 bit 4 (bit 60) is kept as an unverified raw bit.
+    """
+    if len(raw) < 8:
+        return None
+    raw_bits = (raw[5] & 0xE0) | ((raw[7] & 0xF0) << 8)
+    if raw_bits == 0:
+        return None
+    slot_mask = (raw[5] >> 4) & 0x0E
+    slot_mask |= (raw[7] >> 1) & 0x70
+    return _slot_wait_sync(slot_mask, raw_sync_bits=raw_bits, unverified_bits=(raw[7] & 0x10) << 8)
+
+
 def _decode_mov_gpr_operands(data: bytes, offset: int) -> DecodedOperands:
     inst_len = _get_sr_length(data, offset)
     if inst_len is None:
@@ -180,12 +216,22 @@ def _decode_mov_gpr_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(src,),
         writes=(dst,),
         fields=(("dst", dst), ("src", src)),
+        sync=_mov_gpr_sync(raw),
     )
 
 
-def _decode_op06_operands(data: bytes, offset: int) -> DecodedOperands:
-    mask = data[offset + 1]
-    return DecodedOperands(text=f"mask={mask:#04x}", fields=(("mask", Immediate(value=mask, width=8)),))
+def _decode_wait_operands(data: bytes, offset: int) -> DecodedOperands:
+    # Byte-1 bits 2-7 select scoreboard slots 1-6.
+    slot_bits = data[offset + 1] >> 2
+    sync = _slot_wait_sync(slot_bits << 1, raw_sync_bits=data[offset + 1], unverified_bits=0)
+    slot_texts: List[str] = []
+    for slot in sync.wait_slots:
+        slot_texts.append(str(slot))
+    return DecodedOperands(
+        text=f"slots={','.join(slot_texts)}",
+        fields=(("slots", Immediate(value=slot_bits, width=6)),),
+        sync=sync,
+    )
 
 
 def _decode_mov_imm8_operands(data: bytes, offset: int) -> DecodedOperands:
@@ -259,6 +305,9 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
     src_raw = extract_bits(raw, 8, 8)
     ctrl = extract_bits(raw, 16, 16)
     if (ctrl & 0x1F) == 0 and src_raw == 0:
+        if is_32 and (raw[3] & 0x02) != 0:
+            # Bit 25 zeroes a device_atomic return register r(N+64) (probes.atomics; 32-bit only).
+            dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
         imm = Immediate(value=0, width=32 if is_32 else 16)
         return DecodedOperands(
             text=f"{dst.format()}, 0x0",
@@ -776,19 +825,34 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
         0x3: "not",
     }
     op_name = lut_names[lut] if lut in lut_names else f"lut{lut:#x}"
+    is_imm = (raw[4] & 0x10) != 0
+    is_uniform = (raw[5] & 0x02) != 0
+    if lut == 0x0 and is_32 and not is_imm and not is_uniform and (raw[4] & 0x20) != 0:
+        # Constant-zero LUT with bit 37 zeroes a device_atomic return register r(N+64) (probes.atomics).
+        dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
+    if lut == 0x0:
+        # Constant-zero LUT ignores both sources (verified by atomic_val_lane_x with live r0).
+        return DecodedOperands(
+            text=f"{op_name} {dst.format()}",
+            reads=(),
+            writes=(dst,),
+            op=op_name,
+            sync=_bitop_sync(raw),
+            fields=(("dst", dst),),
+        )
 
     reads: List[Register] = [s0]
     imms: List[Immediate] = []
     fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0)]
     if lut == 0x3:
         text = f"not {dst.format()}, {s0.format()}"
-    elif (raw[4] & 0x10) != 0:
+    elif is_imm:
         imm_val = (raw[3] & 0x7F) | ((raw[2] & 0x10) << 3)
         imm = Immediate(value=imm_val, width=8)
         imms.append(imm)
         fields.append(("b", imm))
         text = f"{op_name} {dst.format()}, {s0.format()}, {imm.format()}"
-    elif (raw[5] & 0x02) != 0:
+    elif is_uniform:
         s1 = reg_from_half("u", raw[3] & 0x7E, width=w)
         reads.append(s1)
         fields.append(("b", s1))
@@ -1283,27 +1347,92 @@ def _decode_simd_reduce_operands(data: bytes, offset: int) -> DecodedOperands:
     )
 
 
+_DEVICE_ATOMIC_OPS: Dict[int, str] = {
+    # Bits 97-100 (probes.atomics atomic_op_*: per-thread atomics differing only in this field).
+    0x0: "add",
+    0x1: "and",
+    0x2: "cas",
+    0x3: "fadd",
+    0x4: "smax",
+    0x5: "smin",
+    0x6: "or",
+    0xB: "sub",
+    0xC: "umax",
+    0xD: "umin",
+    0xE: "xchg",
+    0xF: "xor",
+}
+
+
 def _decode_device_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 14]
-    # Byte 3 holds a 32-bit register number N: the compiler zeroes rN before the atomic and reads the
-    # fetched old value back from r(N+64).
-    reg_n = raw[3] & 0x3F
-    val_reg = reg_r(reg_n)
-    ret_reg = reg_r(64 + reg_n)
-    base_raw = extract_bits(raw, 32, 8)
-    base_reg = reg_u(base_raw * 2, width=64)
-    ctrl = extract_bits(raw, 40, 72)
+    base_reg = reg_u(raw[4] * 2, width=64)
+    slot = extract_bits(raw, 73, 3)
+    # Slot 0 discards the result (atomic_noret_hp96 keeps r64 live across it); slots 1-6 return
+    # the old value in r(N+64), which compilers zero before the atomic.
+    ret_reg = reg_r(64 + (raw[3] & 0x3F)) if slot != 0 else None
+    writes: Tuple[Register, ...] = (ret_reg,) if ret_reg is not None else ()
+    sync = replace(
+        _ext_sync(raw, is_async_producer=True, async_domain="atomic"),
+        producer_slot=slot if slot != 0 else None,
+    )
+    addr_mode = extract_bits(raw, 62, 2)
+    if extract_bits(raw, 101, 1) == 0 or addr_mode not in (0x0, 0x2):
+        # Large immediate offsets (probes.atomics atomic_imm_off_20000) and unverified addr modes
+        # (bits 62-63 in 0b01/0b11) fall back to raw ctrl.
+        ctrl = extract_bits(raw, 40, 72)
+        if ret_reg is not None:
+            text = f"{ret_reg.format()}, base={base_reg.format()}, ctrl={ctrl:#x}"
+            fields: Tuple[Tuple[str, Operand], ...] = (
+                ("dst", ret_reg),
+                ("base", base_reg),
+                ("ctrl", Immediate(value=ctrl, width=72)),
+            )
+        else:
+            text = f"base={base_reg.format()}, ctrl={ctrl:#x}"
+            fields = (("base", base_reg), ("ctrl", Immediate(value=ctrl, width=72)))
+        return DecodedOperands(
+            text=text,
+            reads=(base_reg,),
+            writes=writes,
+            sync=sync,
+            fields=fields,
+        )
+
+    op_code = extract_bits(raw, 97, 4)
+    op_name = _DEVICE_ATOMIC_OPS[op_code] if op_code in _DEVICE_ATOMIC_OPS else f"op{op_code:#x}"
+    # cas reads (desired, expected) from consecutive registers.
+    val_reg = reg_r(extract_bits(raw, 47, 7), count=2 if op_code == 0x2 else 1)
+    reads: List[Register] = [val_reg, base_reg]
+    imms: List[Immediate] = []
+    if addr_mode == 0x2:
+        idx_reg = reg_r(extract_bits(raw, 55, 7))
+        reads.append(idx_reg)
+        idx_text = idx_reg.format()
+        idx_field: Operand = idx_reg
+    else:
+        # Without an index register, bits 80-95 hold an immediate byte offset.
+        byte_offset = Immediate(value=extract_bits(raw, 80, 16), width=16)
+        imms.append(byte_offset)
+        idx_text = f"imm({byte_offset.value:#x})"
+        idx_field = byte_offset
+    if ret_reg is not None:
+        text = (
+            f"{op_name} {ret_reg.format()}, val={val_reg.format()}, "
+            f"base={base_reg.format()}, idx={idx_text}"
+        )
+        fields = (("dst", ret_reg), ("val", val_reg), ("base", base_reg), ("idx", idx_field))
+    else:
+        text = f"{op_name} val={val_reg.format()}, base={base_reg.format()}, idx={idx_text}"
+        fields = (("val", val_reg), ("base", base_reg), ("idx", idx_field))
     return DecodedOperands(
-        text=f"{ret_reg.format()}, val={val_reg.format()}, base={base_reg.format()}, ctrl={ctrl:#x}",
-        reads=(val_reg, base_reg),
-        writes=(ret_reg,),
-        sync=_ext_sync(raw, is_async_producer=True, async_domain="atomic"),
-        fields=(
-            ("dst", ret_reg),
-            ("val", val_reg),
-            ("base", base_reg),
-            ("ctrl", Immediate(value=ctrl, width=72)),
-        ),
+        text=text,
+        reads=tuple(reads),
+        writes=writes,
+        immediates=tuple(imms),
+        op=op_name,
+        sync=sync,
+        fields=fields,
     )
 
 
@@ -1381,13 +1510,13 @@ G15S_OPCODES = (
         provenance="probes.metadata (_agc.main.constant_program trailing 0600 alignment padding)",
     ),
     OpcodeSpec(
-        name="op06",
+        name="wait",
         mask=b"\xff\x03",
         value=b"\x06\x00",
         length=2,
-        kind="other",
-        provenance="probes.mpp_large (mm128x64_sg4_f32/f16/bf16: 06f0, 060c, 064c; decode continues aligned; byte-1 semantics unverified)",
-        decode_operands=_decode_op06_operands,
+        kind="sync",
+        provenance="probes.atomics (atomic_ret_hp92, atomic_wait_hp90_a4/hp90_a5/hp92_a5/hp94_a3: each 06xx follows a device_atomic whose result stays parked in r(N+64) across pop_exec, and byte 1 = 1 << (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6) + probes.mpp_large (mm128x64_sg4_f32/f16/bf16: 06f0, 060c, 064c after device_store runs before else_icmp; device_store carries no slot field, so the producers these waits drain are unverified)",
+        decode_operands=_decode_wait_operands,
     ),
     OpcodeSpec(
         name="get_sr",
@@ -1404,7 +1533,7 @@ G15S_OPCODES = (
         value=b"\x0c\x80\x00\x01",
         length=_get_sr_length,
         kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get_sr) + probes.high_regs (mov_gpr_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov_zero_hi has no such copies) + probes.atomics (every device_atomic old value is read back from its r(N+64) return register: r64 in dev_atomic_*/atomic_simple/atomic_idx_reg, r68/r69 in atomic_ret_hp92, r80 in atomic_ret_hp96, r101 in atomic_ret_hp100) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from r68:r69 and r70:r71); odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0; byte-2 bits 18-21, byte-3 bits 25-26/29-31, and 8B tail bytes unverified (atomic read-backs set byte-5 bits 5-7 or byte-7 bits 4-7, but no wait encoding is isolated)",
+        provenance="probes.mpp_large (mm128x64_sg4_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get_sr) + probes.high_regs (mov_gpr_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov_zero_hi has no such copies) + probes.atomics (every device_atomic old value is read back from its r(N+64) return register: r64 in dev_atomic_*/atomic_simple/atomic_idx_reg, r68/r69 in atomic_ret_hp92, r80 in atomic_ret_hp96, r101 in atomic_ret_hp100) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from r68:r69 and r70:r71); odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0; 8B forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of a producer slot s = 1..3 set bit 44 + s — including s = 3 at bit 47 in atomic_wait_hp90_a6 — and s = 4..6 set bit 57 + s, and omit the wait bit after a wait instruction already drained the slot); byte-2 bits 18-21, byte-3 bits 25-26/29-31, byte-7 bit 4, and bytes 4/6 unverified",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -1413,7 +1542,7 @@ G15S_OPCODES = (
         value=b"\x04\x80\x00\x02",
         length=_get_sr_length,
         kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a2 r30l, mm128x64_sg4_f32: 448e1862 r4l; 16-bit dst with byte 3 & 7 == 2, decoded by analogy with the 32-bit GPR mov; only even (low-half) sources observed; 16-bit source semantics unverified)",
+        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a2 r30l, mm128x64_sg4_f32: 448e1862 r4l; 16-bit dst with byte 3 & 7 == 2, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -1422,7 +1551,7 @@ G15S_OPCODES = (
         value=b"\x04\x80\x00\x04",
         length=_get_sr_length,
         kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f32: 54ba4004 r21l; 16-bit dst with byte 3 & 7 == 4, decoded by analogy with the 32-bit GPR mov; only even (low-half) sources observed; 16-bit source semantics unverified)",
+        provenance="probes.mpp_large (mm128x64_sg4_f32: 54ba4004 r21l; 16-bit dst with byte 3 & 7 == 4, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -1458,7 +1587,7 @@ G15S_OPCODES = (
         value=b"\x03\x00\x00",
         length=4,
         kind="alu",
-        provenance="probes.basic (mov_imm_0, ld_f32_const0, probe_mov_u, mov_reg_half) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad)",
+        provenance="probes.basic (mov_imm_0, ld_f32_const0, probe_mov_u, mov_reg_half) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad) + probes.atomics (32-bit zero form with bit 25 zeroes the device_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic_ret_hp92, and in atomic_self_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified)",
         decode_operands=_decode_mov_short_operands,
     ),
     OpcodeSpec(
@@ -1485,7 +1614,7 @@ G15S_OPCODES = (
         value=b"\x67\x01",
         length=14,
         kind="mem",
-        provenance="probes.atomics (dev_atomic_u32, dev_atomic_cas_i32, dev_atomic_f32, atomic_simple, atomic_idx_reg: byte 3 = 0, r0 zeroed before the atomic, old value read back from r64; atomic_ret_hp92/hp96/hp100: byte 3 = 0x04/0x05, 0x10, 0x65 -> r4/r5, r16, r37 zeroed and old value read back from r68/r69, r80, r101, so val = r(byte3 & 0x3f) and the result is r(64 + (byte3 & 0x3f))) + probes.scoreboard (atomic_ld_use); the role of val and byte-3 bits 6-7 unverified",
+        provenance="probes.atomics (dst = return register r(64 + (byte3 & 0x3f)) when producer slot != 0, zeroed by the compiler first: atomic_ret_hp92/hp96/hp100 byte 3 = 0x04/0x05, 0x10, 0x65 read back from r68/r69, r80, r101; val = bits 47-53: atomic_val_lane_x/y/z/w use q.x..q.w = r0..r3, atomic_val_exception uses val=r0/r2 and idx=r1/r3, atomic_ret_hp92 the simd_reduce sum r94, atomic_self_idx val = idx = r5; cas reads desired, expected from val, val + 1: atomic_op_cas_u32 desired r0, expected r1; idx register = bits 55-61 when bits 62-63 = 0b10: tid + 7 in r5/r6 for atomic_val_lane_*, idx[tid] in r2 for atomic_idx_reg; when bits 62-63 = 0b00, bits 80-95 are a byte offset: acc[1], acc[63], acc[1000] in atomic_imm_off_* give 0x4, 0xfc, 0xfa0; op = bits 97-100 with bit 101 set: atomic_op_* differ only there, add 0, and 1, cas 2, fadd 3, smax 4, smin 5, or 6, sub 0xb, umax 0xc, umin 0xd, xchg 0xe, xor 0xf; producer slot = bits 73-75: 0 discards the result without writing dst (atomic_noret has no zeroing or read-back, and atomic_noret_hp96 keeps r64 live from device_load r61..r64 across a slot-0, byte-3=0x00 atomic into mov r5, r64 after pop_exec), slots 1-6 match the wait masks in atomic_wait_hp*) + probes.scoreboard (atomic_ld_use); unverified: byte-3 bits 6-7 (bit 6 seen only together with bit 5, bit 7 never), byte-1 bits 4-7, bits 54/64/78/102/105, bits 62-63 in 0b01/0b11 when bit 101 is set, and the bit-101-clear large-offset form (atomic_imm_off_20000)",
         decode_operands=_decode_device_atomic_operands,
     ),
     OpcodeSpec(
@@ -1656,7 +1785,7 @@ G15S_OPCODES = (
         value=b"\x03\x00\x06",
         length=10,
         kind="alu",
-        provenance="probes.int_alu (and/or/xor/not/bitop_imm_vals) + probes.mma (tg_ld_st_barrier) + probes.high_regs (mov_zero_hi: bit 23 = r32+ dst, lut0xc r32<-r33 chain read by imad r32l)",
+        provenance="probes.int_alu (and/or/xor/not/bitop_imm_vals) + probes.mma (tg_ld_st_barrier) + probes.high_regs (mov_zero_hi: bit 23 = r32+ dst, lut0xc r32<-r33 chain read by imad r32l) + probes.atomics (constant-zero LUT omits source reads — in atomic_val_lane_x, 0b000600200000140000 runs right after an unwaited device_load to r0 — and its 32-bit register form with bit 37 zeroes the device_atomic return register r(N+64), e.g. r101 = r(37 + 64) in atomic_ret_hp100; every such encoding precedes a device_atomic, while lut0xc copies with bit 37 in probes.high_regs/mpp_large keep their plain destination; 16-bit, immediate, and uniform lut0x0 forms with bit 37 unverified)",
         decode_operands=_decode_bitop_operands,
     ),
     OpcodeSpec(
