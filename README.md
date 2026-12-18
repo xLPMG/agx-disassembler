@@ -35,6 +35,14 @@ DATAFLOW SUMMARY:
   special_regs_read=tid.x
 ```
 
+Render the CFG as a standalone SVG (pure Python, no Graphviz required), here for the loop kernel in `examples/02_loop_sum`:
+
+```bash
+.venv/bin/python -m agx_disasm disasm --svg --dataflow --stalls --out cfg.svg examples/02_loop_sum/kernel.metal
+```
+
+![CFG of examples/02_loop_sum rendered with --svg](examples/02_loop_sum/cfg.svg)
+
 You can also run the Python API offline without compiling anything:
 
 ```bash
