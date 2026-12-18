@@ -315,6 +315,27 @@ kernel void loop_accum(
             self.assertIn("SCOREBOARD / STALLS:", sum_out)
             self.assertIn("LOOPS (1):", sum_out)
 
+            diff_buf = io.StringIO()
+            with contextlib.redirect_stdout(diff_buf):
+                rc = cli.main(
+                    [
+                        "diff",
+                        "--entry-a",
+                        "vec_scale",
+                        "--entry-b",
+                        "loop_accum",
+                        str(metal_path),
+                        str(metal_path),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            diff_out = diff_buf.getvalue()
+            self.assertIn("KERNEL DIFF:", diff_out)
+            self.assertIn("A: vec_scale", diff_out)
+            self.assertIn("B: loop_accum", diff_out)
+            self.assertIn("LOOP COMPARISON:", diff_out)
+            self.assertIn("Loop #0  (only in B):", diff_out)
+
 
 if __name__ == "__main__":
     unittest.main()

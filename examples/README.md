@@ -66,6 +66,13 @@ Run with no arguments to decode an embedded 42-byte `applegpu_g15s` kernel (`01_
 .venv/bin/python -m agx_disasm disasm --kernel my_kernel --cfg /tmp/multi.archive
 ```
 
+- **Compare two kernel variants side-by-side:**
+
+```bash
+.venv/bin/python -m agx_disasm diff examples/01_add_const/kernel.metal examples/02_loop_sum/kernel.metal
+.venv/bin/python -m agx_disasm diff --entry-a kernel_v1 --entry-b kernel_v2 kernels.metal kernels.metal
+```
+
 - **Render a CFG with Graphviz:**
 
 ```bash

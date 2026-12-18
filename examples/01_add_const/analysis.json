@@ -5,7 +5,7 @@
     "main_offset": 64,
     "name": "probe",
     "sha256": "6e1ecf7ce78b27ae60d8589bda3ef6cb031037eb639bf1a7564965933d9925a7",
-    "source_path": "examples/01_add_const/kernel.metal.archive",
+    "source_path": "examples/01_add_const/kernel.metal",
     "text_bytes": 106
   },
   "cfg": {
@@ -205,10 +205,11 @@
       "branch_target": null,
       "immediates": [
         {
+          "float_value": 1.0,
           "is_float": true,
-          "text": "0x58",
-          "value": 88,
-          "width": 7
+          "text": "1.0",
+          "value": 48,
+          "width": 8
         }
       ],
       "is_unknown": false,
@@ -216,7 +217,7 @@
       "mnemonic": "f32_alu",
       "note": "",
       "offset": 82,
-      "operands": "fadd32.imm r0, fimm(0x58), r0",
+      "operands": "fadd32.imm r0, 1.0, r0",
       "raw": "09b1140180c0",
       "reads": [
         {
@@ -325,7 +326,7 @@
         "index": 0,
         "name": "in",
         "type_name": "float",
-        "uniform_reg": null
+        "uniform_reg": "u0:u1"
       },
       {
         "access": "read_write",
@@ -334,7 +335,7 @@
         "index": 1,
         "name": "out",
         "type_name": "float",
-        "uniform_reg": null
+        "uniform_reg": "u2:u3"
       }
     ],
     "entry_symbol": "agc.main",
@@ -387,11 +388,11 @@
     "stats": [
       {
         "name": "total",
-        "value": 164849
+        "value": 260467
       },
       {
         "name": "backend",
-        "value": 42868
+        "value": 66567
       }
     ],
     "threadgroup_memory_bytes": 0,
@@ -415,11 +416,9 @@
         "f13": 132,
         "f15": 1,
         "f16": 1,
-        "f2": 136,
         "f26": 60,
         "f27": 52,
         "f29": 60,
-        "f4": 128,
         "f6": 132,
         "f8": 132
       }

@@ -20,6 +20,7 @@ from agx_disasm.dataflow import (
     to_json_dict,
 )
 from agx_disasm.decoder import DecodeResult, decode, format_disassembly
+from agx_disasm.diff import compare_kernels, diff_to_dict, format_kernel_diff
 from agx_disasm.macho import KernelBinary, extract_kernel, extract_kernels, list_kernels
 from agx_disasm.metadata import (
     PipelineMetadata,
@@ -559,6 +560,52 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_single_binary(
+    input_path: str,
+    arch: Optional[str],
+    kernel: Optional[str],
+    entry: Optional[str],
+    msl: str,
+) -> KernelBinary:
+    entries: Optional[List[str]] = [entry] if entry is not None else None
+    with _resolve_input_archive(input_path, entries=entries, msl=msl) as (
+        archive_path,
+        was_compiled,
+    ):
+        if kernel is not None:
+            loaded = extract_kernel(archive_path, arch=arch, kernel=kernel)
+        else:
+            loaded = extract_kernel(archive_path, arch=arch)
+    if was_compiled:
+        return replace(loaded, source_path=input_path)
+    return loaded
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    arch_a = args.arch_a if args.arch_a is not None else args.arch
+    arch_b = args.arch_b if args.arch_b is not None else args.arch
+    bin_a = _load_single_binary(
+        args.input_a,
+        arch=arch_a,
+        kernel=args.kernel_a,
+        entry=args.entry_a,
+        msl=args.msl,
+    )
+    bin_b = _load_single_binary(
+        args.input_b,
+        arch=arch_b,
+        kernel=args.kernel_b,
+        entry=args.entry_b,
+        msl=args.msl,
+    )
+    diff = compare_kernels(bin_a, bin_b)
+    if args.json:
+        print(json.dumps(diff_to_dict(diff), indent=2, sort_keys=True))
+    else:
+        print(format_kernel_diff(diff))
+    return 0
+
+
 def _add_kernel_selection_args(parser: argparse.ArgumentParser) -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
@@ -670,6 +717,52 @@ def build_parser() -> argparse.ArgumentParser:
     )
     disasm_parser.add_argument("--no-hex", action="store_true", help="Omit raw hex bytes.")
     disasm_parser.set_defaults(func=_cmd_disasm)
+
+    diff_parser = subparsers.add_parser(
+        "diff",
+        help="Compare static metrics of two compiled kernels or .metal sources side-by-side.",
+    )
+    diff_parser.add_argument(
+        "input_a",
+        metavar="INPUT_A",
+        help="Baseline .archive, .metallib, or .metal file.",
+    )
+    diff_parser.add_argument(
+        "input_b",
+        metavar="INPUT_B",
+        help="Candidate .archive, .metallib, or .metal file.",
+    )
+    diff_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice for both inputs.")
+    diff_parser.add_argument("--arch-a", default=None, help="Override applegpu_* slice for INPUT_A.")
+    diff_parser.add_argument("--arch-b", default=None, help="Override applegpu_* slice for INPUT_B.")
+    diff_parser.add_argument(
+        "--kernel-a",
+        default=None,
+        help="Kernel name or 0-based index to select from INPUT_A.",
+    )
+    diff_parser.add_argument(
+        "--kernel-b",
+        default=None,
+        help="Kernel name or 0-based index to select from INPUT_B.",
+    )
+    diff_parser.add_argument(
+        "--entry-a",
+        default=None,
+        help="Kernel entry point to compile when INPUT_A is a .metal file.",
+    )
+    diff_parser.add_argument(
+        "--entry-b",
+        default=None,
+        help="Kernel entry point to compile when INPUT_B is a .metal file.",
+    )
+    diff_parser.add_argument(
+        "--msl",
+        default="4.0",
+        choices=_SUPPORTED_MSL_VERSIONS,
+        help="MSL language version when compiling .metal inputs (default: 4.0).",
+    )
+    diff_parser.add_argument("--json", action="store_true", help="Emit comparison as JSON.")
+    diff_parser.set_defaults(func=_cmd_diff)
 
     return parser
 

@@ -1,16 +1,16 @@
-; source=examples/03_threadgroup_barrier/kernel.metal.archive arch=applegpu_g15s coverage=100.0%
+; source=examples/03_threadgroup_barrier/kernel.metal arch=applegpu_g15s coverage=100.0%
 ; CFG blocks=1 loops=0
 
 block_0x0040 (0x0040..0x009e, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
-  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1
-  0052  24a71006                          get_sr        r2l, sr0xa7
+  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in0
+  0052  24a71006                          get_sr        r2l, tgit_linear
   0056  2b050fbf102200000000              bitop         and r2, r2, 0x3f
   0060  23040681160a00000000              bitop         xor r2l, r2l, 0x1
   006a  e702560008088000440200300200      threadgroup_store  reg=r0, base=u4, idx=r2l
   0078  070454610900                      threadgroup_barrier  flags=0x961
   007e  67025400080a8000440d00c00800      threadgroup_load  reg=r0, base=u4, idx=r2h
-  008c  e700560001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1
+  008c  e700560001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1  ; out
   009a  0e000000                          stop
 
 SCOREBOARD / STALL SUMMARY:

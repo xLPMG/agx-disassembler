@@ -49,6 +49,7 @@ All subcommands accept `.archive`, native `.metallib`, or `.metal` source files 
 - `list <input>` — list kernels inside a file (`--json`, `--arch`, `--entry`, `--msl`)
 - `info <input>` — print slice architecture, symbols, register/threadgroup/spill counts, and buffer bindings (`--kernel`, `--all-kernels`)
 - `disasm <input>` — disassemble or summarize `_agc.main` with optional `--summary`, `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
+- `diff <input_a> <input_b>` — compare two kernel variants side-by-side (`gpr_count`, `spill_bytes`, `threadgroup_memory_bytes`, instruction/loop mix, peak live regs, barriers/stalls; supports `--kernel-a/--kernel-b`, `--entry-a/--entry-b`, `--arch-a/--arch-b`, `--json`)
 
 Helper scripts in `scripts/`:
 
@@ -77,7 +78,7 @@ Limitations:
 ./scripts/check.sh
 ```
 
-The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,cli}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
+The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
 
 ## License
 

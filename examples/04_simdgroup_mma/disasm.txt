@@ -1,4 +1,4 @@
-; source=examples/04_simdgroup_mma/kernel.metal.archive arch=applegpu_g15s coverage=100.0%
+; source=examples/04_simdgroup_mma/kernel.metal arch=applegpu_g15s coverage=100.0%
 ; CFG blocks=1 loops=0
 
 block_0x0040 (0x0040..0x016e, preds=[-], succs=[-]):
@@ -11,23 +11,23 @@ block_0x0040 (0x0040..0x016e, preds=[-], succs=[-]):
   007e  2702540403180600f0100100          shift_extr    shl r2, r6, 0x1
   008a  1b062f81100200000000              bitop         and r1, r3, 0x1
   0094  2700541403180600f0100100          shift_extr    shl r10, r6, 0x1
-  00a0  0b012f85000200000000              bitop         and r0, r0, u2
+  00a0  0b012f85000200000000              bitop         and r0, r0, u2  ; b
   00aa  27005416031c0420f0140900          shift_extr    shl r11, r7, 0x1
   00b6  9f015412030008e81605              iadd_isub     iadd r9, r0, r1
   00c0  9f00540003240a0070280600          imad_imul     imul r0l, r9l, r1l
-  00cc  9f015408020050541305              iadd_isub     iadd r4l, u0l, r10l
-  00d6  9f00540402240a2070280600          imad_imul     imad r2l, r9l, r1l, u2l
+  00cc  9f015408020050541305              iadd_isub     iadd r4l, u0l, r10l  ; a
+  00d6  9f00540402240a2070280600          imad_imul     imad r2l, r9l, r1l, u2l  ; b
   00e2  2702541003180a00f0100100          shift_extr    shl r8, r6, 0x2
-  00ee  9f00540003241040702a0600          imad_imul     imad r0l, r9l, r2l, u4l
+  00ee  9f00540003241040702a0600          imad_imul     imad r0l, r9l, r2l, u4l  ; c
   00fa  27005412031c0880f0150900          shift_extr    shl r9, r7, 0x2
   0106  2700641003180800f0110100          shift_extr    shl r8, r6, 0x2
   0112  9f015404020850501705              iadd_isub     iadd r2l, r2l, r10l
   011c  9f015400020040501705              iadd_isub     iadd r0l, r0l, r8l
   0126  6700540804000000490500402200      device_load   reg=r4l..r4h, base=r4:r5, idx=imm(0x0)
   0134  6700540a02000000490500402200      device_load   reg=r5l..r5h, base=r2:r3, idx=imm(0x0)
-  0142  6700440400000000590100402200      device_load   reg=r2..r3, base=u0:u1, idx=imm(0x0)
+  0142  6700440400000000590100402200      device_load   reg=r2..r3, base=u0:u1, idx=imm(0x0)  ; a
   0150  cf02560200080a01ca432401          mma           acc.f32 r2..r3, a=r4l..r4h, b=r5l..r5h, c=r2..r3
-  015c  e700540400000000190100900800      device_store  reg=r2..r3, base=u0:u1, idx=imm(0x0)
+  015c  e700540400000000190100900800      device_store  reg=r2..r3, base=u0:u1, idx=imm(0x0)  ; a
   016a  0e000000                          stop
 
 DATAFLOW SUMMARY:

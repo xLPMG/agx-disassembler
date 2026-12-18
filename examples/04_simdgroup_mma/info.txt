@@ -1,4 +1,4 @@
-source: examples/04_simdgroup_mma/kernel.metal.archive
+source: examples/04_simdgroup_mma/kernel.metal
 index: 0
 name: probe
 arch: applegpu_g15s
@@ -21,10 +21,10 @@ metadata:
   has_barrier: False
   uses_dynamic_threadgroup_memory: False
   bindings:
-    [0] device read half a size=2
-    [1] device read half b size=2
-    [2] device read_write float c size=4
-    [3] constant read uint ld size=4
-  stats: total=199520, backend=67073
+    [0] device read half a size=2 @ u0:u1
+    [1] device read half b size=2 @ u2:u3
+    [2] device read_write float c size=4 @ u4:u5
+    [3] constant read uint ld size=4 @ u8
+  stats: total=316439, backend=102775
   sections: __GPU_ARCH_LD_MD, __GPU_LD_MD, __GPU_METADATA, __GPU_REMARKS_MD, __GPU_STATS_MD, __descriptor, __metallib, __reflection
 preamble: active=4B total=64B padding=60B unknown=0B

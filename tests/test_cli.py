@@ -385,6 +385,94 @@ class CliTests(unittest.TestCase):
                     cli.compile_metal_archive(metal_file, out_file, compiler=fake_bin)
             self.assertIn("undeclared identifier", str(ctx.exception))
 
+    def test_diff_subcommand_text_json_and_metal_dispatch(self) -> None:
+        bin_a = self._mock_binary()
+        bin_b = KernelBinary(
+            arch="applegpu_g15s",
+            text=bytes.fromhex(
+                "1ca01006"
+                "6710440000012000510100404600"
+                "09b9150180c0"
+                "e700540001012100110000901100"
+                "0e000000"
+            ),
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="def456",
+            source_path="cand.archive",
+            name="cand",
+        )
+
+        buf_txt = io.StringIO()
+        with patch("agx_disasm.cli.extract_kernel", side_effect=[bin_a, bin_b]) as mock_ext:
+            with contextlib.redirect_stdout(buf_txt):
+                rc = cli.main(
+                    [
+                        "diff",
+                        "--arch-a",
+                        "applegpu_g15s",
+                        "--arch-b",
+                        "applegpu_g16s",
+                        "--kernel-a",
+                        "0",
+                        "--kernel-b",
+                        "cand",
+                        "base.archive",
+                        "cand.archive",
+                    ]
+                )
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_ext.call_count, 2)
+        self.assertEqual(
+            mock_ext.call_args_list[0].kwargs,
+            {"arch": "applegpu_g15s", "kernel": "0"},
+        )
+        self.assertEqual(
+            mock_ext.call_args_list[1].kwargs,
+            {"arch": "applegpu_g16s", "kernel": "cand"},
+        )
+        out_txt = buf_txt.getvalue()
+        self.assertIn("KERNEL DIFF:", out_txt)
+        self.assertIn("instructions", out_txt)
+        self.assertIn("+2 (+66.7%)", out_txt)
+
+        def fake_compile(
+            metal_path: str,
+            out_path: Path,
+            entries: list[str] | None = None,
+            msl: str = "4.0",
+        ) -> Path:
+            Path(out_path).write_bytes(b"placeholder")
+            return Path(out_path)
+
+        buf_json = io.StringIO()
+        with patch("agx_disasm.cli.compile_metal_archive", side_effect=fake_compile) as mock_comp:
+            with patch("agx_disasm.cli.extract_kernel", side_effect=[bin_a, bin_b]):
+                with contextlib.redirect_stdout(buf_json):
+                    rc = cli.main(
+                        [
+                            "diff",
+                            "--entry-a",
+                            "k_a",
+                            "--entry-b",
+                            "k_b",
+                            "--msl",
+                            "3.2",
+                            "--json",
+                            "a.metal",
+                            "b.metal",
+                        ]
+                    )
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_comp.call_count, 2)
+        self.assertEqual(mock_comp.call_args_list[0].kwargs["entries"], ["k_a"])
+        self.assertEqual(mock_comp.call_args_list[1].kwargs["entries"], ["k_b"])
+        self.assertEqual(mock_comp.call_args_list[0].kwargs["msl"], "3.2")
+        payload = json.loads(buf_json.getvalue())
+        self.assertEqual(payload["a"]["source_path"], "a.metal")
+        self.assertEqual(payload["b"]["source_path"], "b.metal")
+        self.assertGreater(len(payload["deltas"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

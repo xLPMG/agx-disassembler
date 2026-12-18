@@ -22,21 +22,24 @@ for dir in "$ROOT"/examples/0*; do
     [ -d "$dir" ] || continue
     name="$(basename "$dir")"
     metal_file="$dir/kernel.metal"
-    archive_file="$TMPDIR/$name.archive"
 
     echo "========================================"
-    echo "Compiling $name/kernel.metal..."
-    "$ARCHIVE_BIN" --entry probe --out "$archive_file" "$metal_file"
+    echo "Inspecting $name/kernel.metal..."
 
-    echo "--- agx-disasm info ---"
-    PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm info "$archive_file"
-
-    echo "--- agx-disasm disasm ---"
-    PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm disasm \
-        --preamble --cfg --loops --dataflow --stalls "$archive_file"
+    echo "--- agx-disasm disasm --summary ---"
+    PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm disasm --summary "$metal_file"
     echo
 done
 
 echo "========================================"
+echo "Comparing 01_add_const vs 02_loop_sum with agx-disasm diff..."
+PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm diff \
+    "$ROOT/examples/01_add_const/kernel.metal" \
+    "$ROOT/examples/02_loop_sum/kernel.metal"
+echo
+
+echo "========================================"
 echo "Running python_api.py on 01_add_const..."
+"$ARCHIVE_BIN" --entry probe --out "$TMPDIR/01_add_const.archive" \
+    "$ROOT/examples/01_add_const/kernel.metal"
 PYTHONPATH="$ROOT/src" "$PYTHON" "$ROOT/examples/python_api.py" "$TMPDIR/01_add_const.archive"
