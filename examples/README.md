@@ -12,12 +12,12 @@ Self-contained examples showing Metal Shading Language (`.metal`) inputs, compil
 ./scripts/build_tools.sh
 ```
 
-2. Compile a `.metal` compute kernel into an `MTLBinaryArchive` and inspect it:
+2. Inspect a `.metal` compute kernel directly (or pass a prebuilt `.archive` / `.metallib`):
 
 ```bash
-./build/archive --entry probe --out /tmp/kernel.archive examples/01_add_const/kernel.metal
-.venv/bin/python -m agx_disasm info /tmp/kernel.archive
-.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls /tmp/kernel.archive
+.venv/bin/python -m agx_disasm info examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm disasm --summary examples/02_loop_sum/kernel.metal
+.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls examples/01_add_const/kernel.metal
 ```
 
 ## Included examples
@@ -51,13 +51,19 @@ Run with no arguments to decode an embedded 42-byte `applegpu_g15s` kernel (`01_
 
 ## Common CLI recipes
 
-- **Multi-kernel archives & `.metallib` files:**
+- **Multi-kernel `.metal`, `.archive`, & `.metallib` files:**
+
+```bash
+.venv/bin/python -m agx_disasm list path/to/kernels.metal
+.venv/bin/python -m agx_disasm disasm --summary --entry my_kernel path/to/kernels.metal
+.venv/bin/python -m agx_disasm disasm --all-kernels --json path/to/multi.archive
+```
+
+- **Compile once to an `.archive` if reusing across commands:**
 
 ```bash
 ./build/archive --all-entries --out /tmp/multi.archive path/to/kernels.metal
-.venv/bin/python -m agx_disasm list /tmp/multi.archive
 .venv/bin/python -m agx_disasm disasm --kernel my_kernel --cfg /tmp/multi.archive
-.venv/bin/python -m agx_disasm disasm --all-kernels --json /tmp/multi.archive
 ```
 
 - **Render a CFG with Graphviz:**

@@ -1,8 +1,12 @@
-"""CLI tests for disasm --dataflow, --dot, and --json flags."""
+"""CLI tests for disasm --dataflow, --dot, --json, --summary, and .metal input handling."""
 
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -205,6 +209,181 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["scoreboard"]["high_stall_count"], 1)
         self.assertIsNotNone(payload["instructions"][1]["sync"])
         self.assertTrue(payload["instructions"][1]["sync"]["is_async_producer"])
+
+    def test_disasm_summary_output_and_exclusivity(self) -> None:
+        from tests.test_metadata import _CONST_U32_PREAMBLE, _TG_1024B_GPU_MD, _TG_1024B_LD_MD
+
+        code = _CONST_U32_PREAMBLE + bytes.fromhex(
+            "1ca01006"                      # get_sr r1, tid.x
+            "6710440000012000510100404600"  # device_load reg=r0
+            "09b9150180c0"                  # fmul32.imm r0 (wait)
+            "e700540001012100110000901100"  # device_store reg=r0
+            "0e000000"                      # stop
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=code,
+            main_offset=64,
+            symbols={"_agc.main.constant_program": 0, "_agc.main": 64},
+            sha256="sum123",
+            source_path="summary.archive",
+            name="my_kernel",
+            metadata_sections={
+                "__GPU_METADATA": _TG_1024B_GPU_MD,
+                "__GPU_LD_MD": _TG_1024B_LD_MD,
+            },
+        )
+        summary_out = self._run_cli(["disasm", "--summary", "summary.archive"], binary)
+        self.assertIn("KERNEL: my_kernel (applegpu_g15s)", summary_out)
+        self.assertIn("source: summary.archive", summary_out)
+        self.assertIn("code: 5 insts", summary_out)
+        self.assertIn("cfg: 1 block, 0 loops", summary_out)
+        self.assertIn("preamble: active=38B / 64B (unknown=0B)", summary_out)
+        self.assertIn("METADATA:", summary_out)
+        self.assertIn("gprs=3", summary_out)
+        self.assertIn("tg_mem=1024B", summary_out)
+        self.assertIn("DATAFLOW:", summary_out)
+        self.assertIn("SCOREBOARD / STALLS:", summary_out)
+        self.assertIn("high_stalls=1", summary_out)
+        # Compact summary must not dump raw disassembled instructions.
+        self.assertNotIn("device_load", summary_out)
+        self.assertNotIn("0x0040:", summary_out)
+
+        stderr_buf = io.StringIO()
+        for bad_argv in (
+            ["disasm", "--summary", "--json", "dummy.archive"],
+            ["disasm", "--summary", "--dot", "dummy.archive"],
+        ):
+            with contextlib.redirect_stderr(stderr_buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.main(bad_argv)
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_metal_input_compilation_dispatch_and_source_path(self) -> None:
+        temp_paths_seen: list[Path] = []
+
+        def fake_compile(
+            metal_path: str,
+            out_path: Path,
+            entries: list[str] | None = None,
+            msl: str = "4.0",
+        ) -> Path:
+            temp_paths_seen.append(Path(out_path))
+            Path(out_path).write_bytes(b"placeholder")
+            return Path(out_path)
+
+        mock_bin = self._mock_binary()
+        entry0 = KernelEntry(
+            index=0,
+            name="k_main",
+            arch="applegpu_g15s",
+            text_bytes=10,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="deadbeef0000",
+        )
+
+        buf_list = io.StringIO()
+        with patch("agx_disasm.cli.compile_metal_archive", side_effect=fake_compile) as mock_comp:
+            with patch("agx_disasm.cli.list_kernels", return_value=(entry0,)) as mock_list:
+                with contextlib.redirect_stdout(buf_list):
+                    rc = cli.main(["list", "demo.metal"])
+        self.assertEqual(rc, 0)
+        self.assertIn("[0] k_main", buf_list.getvalue())
+        self.assertEqual(mock_comp.call_count, 1)
+        _, kwargs = mock_comp.call_args
+        self.assertIsNone(kwargs["entries"])
+        self.assertEqual(kwargs["msl"], "4.0")
+        self.assertEqual(mock_list.call_count, 1)
+        # Temporary directory and archive must be cleaned up after the command returns.
+        self.assertFalse(temp_paths_seen[0].exists())
+
+        buf_info = io.StringIO()
+        with patch("agx_disasm.cli.compile_metal_archive", side_effect=fake_compile) as mock_comp:
+            with patch("agx_disasm.cli.extract_kernel", return_value=mock_bin):
+                with contextlib.redirect_stdout(buf_info):
+                    rc = cli.main(
+                        ["info", "--entry", "k_a", "--entry", "k_b", "--msl", "3.2", "dir/demo.metal"]
+                    )
+        self.assertEqual(rc, 0)
+        _, kwargs = mock_comp.call_args
+        self.assertEqual(kwargs["entries"], ["k_a", "k_b"])
+        self.assertEqual(kwargs["msl"], "3.2")
+        self.assertIn("source: dir/demo.metal", buf_info.getvalue())
+        self.assertFalse(temp_paths_seen[1].exists())
+
+        with self.assertRaises(ValueError) as ctx:
+            cli.main(["info", "--entry", "probe", "already_compiled.archive"])
+        self.assertIn("--entry is only supported for .metal", str(ctx.exception))
+
+    def test_compile_metal_archive_command_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            metal_file = tmp_dir / "sample.metal"
+            metal_file.write_text("kernel void foo() {}\n", encoding="utf-8")
+            fake_bin = tmp_dir / "archive"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(fake_bin, 0o755)
+            out_file = tmp_dir / "out.archive"
+
+            # Missing source file raises ValueError
+            with self.assertRaises(ValueError):
+                cli.compile_metal_archive(tmp_dir / "missing.metal", out_file, compiler=fake_bin)
+
+            # Unsupported MSL version raises ValueError
+            with self.assertRaises(ValueError):
+                cli.compile_metal_archive(metal_file, out_file, msl="2.4", compiler=fake_bin)
+
+            # Invalid AGX_ARCHIVE_BIN raises ValueError
+            with patch.dict(os.environ, {"AGX_ARCHIVE_BIN": str(tmp_dir / "nope")}):
+                with self.assertRaises(ValueError):
+                    cli.find_archive_compiler()
+
+            # Default entries=None passes --all-entries
+            ok_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+            with patch("agx_disasm.cli.subprocess.run", return_value=ok_proc) as mock_run:
+                cli.compile_metal_archive(metal_file, out_file, compiler=fake_bin)
+            called_cmd = mock_run.call_args[0][0]
+            self.assertIn("--all-entries", called_cmd)
+            self.assertNotIn("--entry", called_cmd)
+            self.assertIn("--msl", called_cmd)
+            self.assertIn("4.0", called_cmd)
+
+            # Explicit entries passes repeated --entry
+            with patch("agx_disasm.cli.subprocess.run", return_value=ok_proc) as mock_run:
+                cli.compile_metal_archive(
+                    metal_file,
+                    out_file,
+                    entries=["k1", "k2"],
+                    msl="3.1",
+                    compiler=fake_bin,
+                )
+            called_cmd = mock_run.call_args[0][0]
+            self.assertNotIn("--all-entries", called_cmd)
+            self.assertEqual(
+                called_cmd,
+                [
+                    str(fake_bin),
+                    "--entry",
+                    "k1",
+                    "--entry",
+                    "k2",
+                    "--msl",
+                    "3.1",
+                    "--out",
+                    str(out_file),
+                    str(metal_file),
+                ],
+            )
+
+            # Compiler failure surfaces stderr in ValueError
+            fail_proc = subprocess.CompletedProcess(
+                args=[], returncode=4, stdout="", stderr="error: undeclared identifier"
+            )
+            with patch("agx_disasm.cli.subprocess.run", return_value=fail_proc):
+                with self.assertRaises(ValueError) as ctx:
+                    cli.compile_metal_archive(metal_file, out_file, compiler=fake_bin)
+            self.assertIn("undeclared identifier", str(ctx.exception))
 
 
 if __name__ == "__main__":

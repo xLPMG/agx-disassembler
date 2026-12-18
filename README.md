@@ -10,12 +10,12 @@ Build the native `.metal` -> `MTLBinaryArchive` compiler wrapper (`build/archive
 ./scripts/build_tools.sh
 ```
 
-Compile a compute kernel and inspect it:
+Inspect a `.metal` kernel directly (or pass a prebuilt `.archive` / `.metallib`):
 
 ```bash
-./build/archive --entry probe --out /tmp/add.archive examples/01_add_const/kernel.metal
-.venv/bin/python -m agx_disasm info /tmp/add.archive
-.venv/bin/python -m agx_disasm disasm --cfg --dataflow --stalls /tmp/add.archive
+.venv/bin/python -m agx_disasm info examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm disasm --summary examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm disasm --cfg --dataflow --stalls examples/01_add_const/kernel.metal
 ```
 
 Output on `applegpu_g15s`:
@@ -23,9 +23,9 @@ Output on `applegpu_g15s`:
 ```text
 block_0x0040 (0x0040..0x006a, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
-  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1
-  0052  09b1140180c0                      f32_alu       fadd32.imm r0, fimm(0x58), r0
-  0058  e700540001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1
+  0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in
+  0052  09b1140180c0                      f32_alu       fadd32.imm r0, 1.0, r0
+  0058  e700540001012100110000901100      device_store  reg=r0, base=u2:u3, idx=r1  ; out
   0066  0e000000                          stop
 
 DATAFLOW SUMMARY:
@@ -44,9 +44,11 @@ See [examples/README.md](examples/README.md) for more examples (loops with Graph
 
 ## CLI overview
 
-- `list <file>` — list kernels inside a multi-kernel `.archive` or `.metallib` (`--json`, `--arch`)
-- `info <file>` — print slice architecture, symbols, register/threadgroup/spill counts, and buffer bindings (`--kernel`, `--all-kernels`)
-- `disasm <file>` — disassemble `_agc.main` with optional `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
+All subcommands accept `.archive`, native `.metallib`, or `.metal` source files (compiling `.metal` inputs into a temporary archive via `build/archive`, with optional `--entry NAME` and `--msl {3.1,3.2,4.0}`).
+
+- `list <input>` — list kernels inside a file (`--json`, `--arch`, `--entry`, `--msl`)
+- `info <input>` — print slice architecture, symbols, register/threadgroup/spill counts, and buffer bindings (`--kernel`, `--all-kernels`)
+- `disasm <input>` — disassemble or summarize `_agc.main` with optional `--summary`, `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
 
 Helper scripts in `scripts/`:
 
@@ -64,7 +66,7 @@ Limitations:
 - **Compute and matrix/MPP only.** Graphics, raster, texture, and raytracing opcodes are out of scope.
 - **Not a decompiler.** Outputs assembly, CFG/loops, liveness, and stall summaries rather than reconstructed MSL.
 - **Limited GPU slice table.** Only `applegpu_g15s` and `applegpu_g16s` are registered in `src/agx_disasm/macho.py`; other Apple GPU subtypes need their Mach-O subtype added and verified.
-- **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`, `fimm(0x58)`) instead of being guessed.
+- **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`) instead of being guessed.
 - **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing.
 - **No AIR bitcode disassembly.** AIR-only `.metallib` files without a compiled `applegpu_*` slice raise an error listing the functions inside.
 

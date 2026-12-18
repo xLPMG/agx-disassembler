@@ -1,5 +1,7 @@
 """Integration tests using the native archive compiler and verified probe families."""
 
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +13,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from agx_disasm import cli
 from agx_disasm.cfg import build_cfg
 from agx_disasm.decoder import decode
 from agx_disasm.macho import extract_kernel, extract_kernels, list_kernels
@@ -253,6 +256,64 @@ kernel void kernel_beta(
         self.assertGreaterEqual(sb_loop.total_async_producers, 2)
         self.assertGreaterEqual(sb_loop.total_wait_points, 2)
         self.assertEqual(len(sb_loop.loop_summaries), 1)
+
+    def test_cli_direct_metal_input_and_summary(self) -> None:
+        source = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void vec_scale(
+    device const float *in [[buffer(0)]],
+    device float *out [[buffer(1)]],
+    constant float &alpha [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    out[tid] = in[tid] * alpha + 1.0f;
+}
+
+kernel void loop_accum(
+    device const float *in [[buffer(0)]],
+    device float *out [[buffer(1)]],
+    constant uint &n [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    float acc = 0.0f;
+    for (uint i = 0; i < n; ++i) {
+        acc += in[tid + i];
+    }
+    out[tid] = acc;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            metal_path = Path(tmp) / "direct_cli.metal"
+            metal_path.write_text(source, encoding="utf-8")
+
+            list_buf = io.StringIO()
+            with contextlib.redirect_stdout(list_buf):
+                rc = cli.main(["list", str(metal_path)])
+            self.assertEqual(rc, 0)
+            list_out = list_buf.getvalue()
+            self.assertIn("loop_accum", list_out)
+            self.assertIn("vec_scale", list_out)
+
+            info_buf = io.StringIO()
+            with contextlib.redirect_stdout(info_buf):
+                rc = cli.main(["info", "--entry", "vec_scale", str(metal_path)])
+            self.assertEqual(rc, 0)
+            info_out = info_buf.getvalue()
+            self.assertIn(f"source: {metal_path}", info_out)
+            self.assertIn("name: vec_scale", info_out)
+
+            sum_buf = io.StringIO()
+            with contextlib.redirect_stdout(sum_buf):
+                rc = cli.main(["disasm", "--summary", "--all-kernels", str(metal_path)])
+            self.assertEqual(rc, 0)
+            sum_out = sum_buf.getvalue()
+            self.assertIn("KERNEL: loop_accum", sum_out)
+            self.assertIn("KERNEL: vec_scale", sum_out)
+            self.assertIn("METADATA:", sum_out)
+            self.assertIn("DATAFLOW:", sum_out)
+            self.assertIn("SCOREBOARD / STALLS:", sum_out)
+            self.assertIn("LOOPS (1):", sum_out)
 
 
 if __name__ == "__main__":

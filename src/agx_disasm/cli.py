@@ -1,35 +1,378 @@
 """Command-line interface for agx-disasm."""
 
 import argparse
+import contextlib
+from dataclasses import replace
 import json
+import os
+from pathlib import Path
+import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
+import tempfile
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-from agx_disasm.cfg import build_cfg, format_cfg
+from agx_disasm.cfg import CFG, build_cfg, format_cfg
 from agx_disasm.dataflow import (
+    DataflowResult,
     analyze_dataflow,
     format_cfg_dot,
     format_dataflow,
     to_json_dict,
 )
-from agx_disasm.decoder import decode, format_disassembly
+from agx_disasm.decoder import DecodeResult, decode, format_disassembly
 from agx_disasm.macho import KernelBinary, extract_kernel, extract_kernels, list_kernels
 from agx_disasm.metadata import (
+    PipelineMetadata,
+    PreambleSummary,
     decode_preamble,
     extract_metadata,
     format_metadata,
     format_preamble,
     uniform_binding_labels,
 )
-from agx_disasm.scoreboard import analyze_scoreboard, format_scoreboard
+from agx_disasm.scoreboard import (
+    LoopStallSummary,
+    ScoreboardResult,
+    analyze_scoreboard,
+    format_scoreboard,
+)
+
+_SUPPORTED_MSL_VERSIONS: Tuple[str, ...] = ("3.1", "3.2", "4.0")
+
+
+def find_archive_compiler(explicit: Optional[str] = None) -> Path:
+    """Locate the native ``build/archive`` Metal compiler wrapper.
+
+    Search order:
+      1. ``explicit`` path if provided.
+      2. ``AGX_ARCHIVE_BIN`` environment variable if set.
+      3. ``<repo_root>/build/archive`` relative to this package.
+      4. ``./build/archive`` relative to the current working directory.
+
+    Args:
+        explicit: Optional explicit filesystem path to the compiler binary.
+
+    Returns:
+        Path to an executable ``archive`` binary.
+
+    Raises:
+        ValueError: If no executable compiler binary is found.
+    """
+    if explicit is not None:
+        candidate = Path(explicit)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        raise ValueError(
+            f"Archive compiler {str(candidate)!r} does not exist or is not executable"
+        )
+
+    env_path = os.environ.get("AGX_ARCHIVE_BIN")
+    if env_path:
+        candidate = Path(env_path)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        raise ValueError(
+            f"AGX_ARCHIVE_BIN={env_path!r} does not exist or is not executable"
+        )
+
+    repo_candidate = Path(__file__).resolve().parent.parent.parent / "build" / "archive"
+    cwd_candidate = Path.cwd() / "build" / "archive"
+    for candidate in (repo_candidate, cwd_candidate):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+
+    raise ValueError(
+        "Cannot compile '.metal' input: native archive compiler 'build/archive' not found. "
+        "Run ./scripts/build_tools.sh or set AGX_ARCHIVE_BIN."
+    )
+
+
+def compile_metal_archive(
+    metal_path: Union[Path, str],
+    out_path: Union[Path, str],
+    entries: Optional[Sequence[str]] = None,
+    msl: str = "4.0",
+    compiler: Optional[Union[Path, str]] = None,
+) -> Path:
+    """Compile a ``.metal`` source file into an ``MTLBinaryArchive`` using ``build/archive``.
+
+    Args:
+        metal_path: Path to the ``.metal`` source file.
+        out_path: Destination path for the compiled ``.archive`` file.
+        entries: Optional sequence of kernel entry point names. When omitted or empty,
+            compiles every kernel entry point in the file (``--all-entries``).
+        msl: Metal Shading Language version (``"3.1"``, ``"3.2"``, or ``"4.0"``).
+        compiler: Optional explicit path to the ``archive`` binary.
+
+    Returns:
+        Path to the compiled archive file (``Path(out_path)``).
+
+    Raises:
+        ValueError: If the source file is missing, ``msl`` is unsupported, the compiler
+            binary cannot be found, or compilation fails.
+    """
+    src = Path(metal_path)
+    if not src.is_file():
+        raise ValueError(f"Metal source file not found: {str(src)!r}")
+    if msl not in _SUPPORTED_MSL_VERSIONS:
+        supported = ", ".join(_SUPPORTED_MSL_VERSIONS)
+        raise ValueError(f"Unsupported MSL version {msl!r} (expected one of: {supported})")
+
+    compiler_path = find_archive_compiler(str(compiler) if compiler is not None else None)
+    dest = Path(out_path)
+
+    cmd: List[str] = [str(compiler_path)]
+    if entries:
+        for entry_name in entries:
+            cmd.extend(["--entry", entry_name])
+    else:
+        cmd.append("--all-entries")
+    cmd.extend(["--msl", msl, "--out", str(dest), str(src)])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip()
+        if not detail:
+            detail = proc.stdout.strip()
+        if not detail:
+            detail = "no compiler output"
+        raise ValueError(
+            f"Failed to compile {str(src)!r} with {str(compiler_path)!r} "
+            f"(returncode={proc.returncode}): {detail}"
+        )
+    return dest
+
+
+@contextlib.contextmanager
+def _resolve_input_archive(
+    input_path: str,
+    entries: Optional[Sequence[str]] = None,
+    msl: str = "4.0",
+) -> Iterator[Tuple[str, bool]]:
+    """Yield ``(archive_path, was_compiled_from_metal)`` for an archive or ``.metal`` input."""
+    is_metal = Path(input_path).suffix.lower() == ".metal"
+    if not is_metal:
+        if entries:
+            raise ValueError(
+                "--entry is only supported for .metal source inputs; "
+                "use --kernel to select a kernel from an archive"
+            )
+        yield (input_path, False)
+        return
+
+    with tempfile.TemporaryDirectory(prefix="agx_disasm_") as tmp_dir:
+        out_archive = Path(tmp_dir) / f"{Path(input_path).stem}.archive"
+        compile_metal_archive(input_path, out_archive, entries=entries, msl=msl)
+        yield (str(out_archive), True)
 
 
 def _load_binaries(args: argparse.Namespace) -> Tuple[bool, Tuple[KernelBinary, ...]]:
-    if args.all_kernels:
-        return (True, extract_kernels(args.archive, arch=args.arch))
-    if args.kernel is not None:
-        return (False, (extract_kernel(args.archive, arch=args.arch, kernel=args.kernel),))
-    return (False, (extract_kernel(args.archive, arch=args.arch),))
+    entries: Optional[List[str]] = getattr(args, "entry", None)
+    msl: str = getattr(args, "msl", "4.0")
+    with _resolve_input_archive(args.archive, entries=entries, msl=msl) as (
+        archive_path,
+        was_compiled,
+    ):
+        if args.all_kernels:
+            is_multi = True
+            loaded = extract_kernels(archive_path, arch=args.arch)
+        elif args.kernel is not None:
+            is_multi = False
+            loaded = (extract_kernel(archive_path, arch=args.arch, kernel=args.kernel),)
+        else:
+            is_multi = False
+            loaded = (extract_kernel(archive_path, arch=args.arch),)
+
+    if was_compiled:
+        rewritten: List[KernelBinary] = []
+        for binary in loaded:
+            rewritten.append(replace(binary, source_path=args.archive))
+        return (is_multi, tuple(rewritten))
+    return (is_multi, loaded)
+
+
+def _format_uniform_ranges(indices: Sequence[int]) -> str:
+    if not indices:
+        return "none"
+    ranges: List[str] = []
+    start = indices[0]
+    end = indices[0]
+    for idx in indices[1:]:
+        if idx == end + 1:
+            end = idx
+        else:
+            if start == end:
+                ranges.append(f"u{start}")
+            else:
+                ranges.append(f"u{start}..u{end}")
+            start = idx
+            end = idx
+    if start == end:
+        ranges.append(f"u{start}")
+    else:
+        ranges.append(f"u{start}..u{end}")
+    return ", ".join(ranges)
+
+
+def _count_instruction_kinds(result: DecodeResult) -> Dict[str, int]:
+    raw_counts: Dict[str, int] = {}
+    for inst in result.instructions:
+        if inst.kind in raw_counts:
+            raw_counts[inst.kind] += 1
+        else:
+            raw_counts[inst.kind] = 1
+    ordered: Dict[str, int] = {}
+    for key in sorted(raw_counts):
+        ordered[key] = raw_counts[key]
+    return ordered
+
+
+def format_kernel_summary(
+    binary: KernelBinary,
+    result: DecodeResult,
+    cfg: CFG,
+    df: DataflowResult,
+    metadata: PipelineMetadata,
+    scoreboard: ScoreboardResult,
+    preamble: Optional[PreambleSummary] = None,
+) -> str:
+    """Format a compact kernel summary without printing individual instructions.
+
+    Combines pipeline metadata, instruction-kind mix, register-pressure/dataflow
+    totals, scoreboard/stall totals, and per-loop summaries.
+
+    Args:
+        binary: Extracted kernel binary metadata.
+        result: Decoded instruction stream result.
+        cfg: Control-flow graph for ``result``.
+        df: Dataflow analysis for ``cfg``.
+        metadata: Extracted pipeline metadata.
+        scoreboard: Scoreboard/stall analysis for ``cfg``.
+        preamble: Optional decoded constant-program preamble summary.
+
+    Returns:
+        Multi-line compact summary report.
+    """
+    label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
+    kind_counts = _count_instruction_kinds(result)
+    kind_parts: List[str] = []
+    for key in kind_counts:
+        kind_parts.append(f"{key}={kind_counts[key]}")
+    kinds_str = ", ".join(kind_parts) if kind_parts else "none"
+
+    block_word = "block" if len(cfg.blocks) == 1 else "blocks"
+    loop_word = "loop" if len(cfg.loops) == 1 else "loops"
+    lines: List[str] = [
+        f"KERNEL: {label} ({binary.arch})",
+        f"  source: {binary.source_path}",
+        (
+            f"  code: {len(result.instructions)} insts, {result.total_bytes}B "
+            f"(coverage={result.coverage_pct:.1f}%, unknown={result.unknown_bytes}B, "
+            f"bad_branches={len(result.invalid_branch_targets)})"
+        ),
+        f"  cfg: {len(cfg.blocks)} {block_word}, {len(cfg.loops)} {loop_word}",
+        f"  kinds: {kinds_str}",
+    ]
+    if preamble is not None:
+        lines.append(
+            f"  preamble: active={preamble.active_bytes}B / {preamble.total_bytes}B "
+            f"(unknown={preamble.decode_result.unknown_bytes}B)"
+        )
+
+    if metadata.present_sections:
+        meta_parts: List[str] = []
+        if metadata.gpr_count is not None:
+            meta_parts.append(f"gprs={metadata.gpr_count}")
+        if metadata.uniform_reg_count is not None:
+            meta_parts.append(f"uniforms={metadata.uniform_reg_count}")
+        if metadata.threadgroup_memory_bytes is not None:
+            tg_str = f"{metadata.threadgroup_memory_bytes}B"
+            if metadata.uses_dynamic_threadgroup_memory:
+                tg_str = f"{tg_str} (dynamic)"
+            meta_parts.append(f"tg_mem={tg_str}")
+        if metadata.spill_bytes is not None:
+            meta_parts.append(f"spill={metadata.spill_bytes}B")
+        if metadata.has_barrier is not None:
+            meta_parts.append(f"barrier={'yes' if metadata.has_barrier else 'no'}")
+        if metadata.max_total_threads_per_threadgroup is not None:
+            meta_parts.append(f"max_threads={metadata.max_total_threads_per_threadgroup}")
+
+        lines.append("")
+        lines.append("METADATA:")
+        if meta_parts:
+            lines.append("  " + "  ".join(meta_parts))
+        if metadata.bindings:
+            lines.append("  bindings:")
+            for binding in metadata.bindings:
+                b_name = binding.name if binding.name else "<unnamed>"
+                addr = binding.address_space if binding.address_space else "unknown"
+                reg_suffix = f" @ {binding.uniform_reg}" if binding.uniform_reg else ""
+                lines.append(f"    [{binding.index}] {b_name} ({addr}){reg_suffix}")
+
+    max_gpr_str = f"r{df.max_gpr_index}" if df.max_gpr_index is not None else "none"
+    sr_str = ", ".join(df.sr_names_read) if df.sr_names_read else "none"
+    lines.extend(
+        [
+            "",
+            "DATAFLOW:",
+            (
+                f"  peak_regs={df.peak_regs} (peak_half={df.peak_half_regs})  "
+                f"max_gpr={max_gpr_str}  def_use_edges={len(df.def_use_edges)}"
+            ),
+            f"  uniforms_read={_format_uniform_ranges(df.uniform_regs_read)}",
+            f"  special_regs={sr_str}",
+            "",
+            "SCOREBOARD / STALLS:",
+            (
+                f"  async_producers={scoreboard.total_async_producers}  "
+                f"wait_points={scoreboard.total_wait_points}  "
+                f"barriers={scoreboard.total_barriers}  "
+                f"max_in_flight={scoreboard.max_in_flight}  "
+                f"high_stalls={scoreboard.high_stall_count}"
+            ),
+        ]
+    )
+    if scoreboard.barriers:
+        bar_parts: List[str] = []
+        for bar in scoreboard.barriers:
+            flags_s = ",".join(bar.mem_flags) if bar.mem_flags else bar.scope
+            bar_parts.append(f"0x{bar.offset:04x}({flags_s}, pending={bar.pending_async_count})")
+        lines.append(f"  barrier_drains: {', '.join(bar_parts)}")
+
+    if df.loop_summaries:
+        stall_by_header: Dict[int, LoopStallSummary] = {}
+        for ls in scoreboard.loop_summaries:
+            stall_by_header[ls.header] = ls
+
+        lines.append("")
+        lines.append(f"LOOPS ({len(df.loop_summaries)}):")
+        for summary in df.loop_summaries:
+            back_str = ", ".join(f"BB_0x{b:04x}" for b in summary.back_edges)
+            l_kind_parts: List[str] = []
+            for key in summary.kind_counts:
+                l_kind_parts.append(f"{key}={summary.kind_counts[key]}")
+            lines.append(
+                f"  LOOP BB_0x{summary.header:04x} "
+                f"(blocks={len(summary.blocks)}, back_edges=[{back_str}]):"
+            )
+            lines.append(
+                f"    insts={summary.instruction_count}  bytes={summary.total_bytes}  "
+                f"peak_regs={summary.peak_regs} (half={summary.peak_half_regs})  "
+                f"live_in_half={summary.live_in_half_regs}"
+            )
+            lines.append(f"    kinds: {', '.join(l_kind_parts)}")
+            if summary.header in stall_by_header:
+                ls = stall_by_header[summary.header]
+                min_s = str(ls.min_distance) if ls.min_distance is not None else "none"
+                avg_s = f"{ls.avg_distance:.1f}" if ls.avg_distance is not None else "none"
+                lines.append(
+                    f"    stalls: async={ls.async_producers}  waits={ls.wait_points}  "
+                    f"barriers={ls.barrier_count}  max_in_flight={ls.max_in_flight}  "
+                    f"min_dist={min_s}  avg_dist={avg_s}  high_stalls={ls.high_stall_count}  "
+                    f"loop_carried={ls.loop_carried_deps}"
+                )
+
+    return "\n".join(lines)
 
 
 def _format_kernel_info(binary: KernelBinary) -> str:
@@ -64,7 +407,11 @@ def _format_kernel_info(binary: KernelBinary) -> str:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    entries = list_kernels(args.archive, arch=args.arch)
+    with _resolve_input_archive(args.archive, entries=args.entry, msl=args.msl) as (
+        archive_path,
+        _was_compiled,
+    ):
+        entries = list_kernels(archive_path, arch=args.arch)
     if args.json:
         payload: List[Dict[str, object]] = []
         for entry in entries:
@@ -157,6 +504,8 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                 print()
             if args.dot:
                 print(f"// === kernel [{binary.kernel_index}] {label} ===")
+            elif args.summary:
+                print(f"=== kernel [{binary.kernel_index}] {label} ===")
             else:
                 print(f"; === kernel [{binary.kernel_index}] {label} ===")
 
@@ -165,6 +514,12 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
             sb = analyze_scoreboard(cfg, df) if args.stalls else None
             print(format_cfg_dot(cfg, df=df if args.dataflow else None, sb=sb))
+        elif args.summary:
+            cfg = build_cfg(result)
+            df = analyze_dataflow(cfg)
+            sb = analyze_scoreboard(cfg, df)
+            pre = decode_preamble(binary)
+            print(format_kernel_summary(binary, result, cfg, df, meta, sb, preamble=pre))
         elif args.cfg or args.loops or args.dataflow or args.stalls:
             if args.preamble:
                 pre = decode_preamble(binary)
@@ -218,6 +573,24 @@ def _add_kernel_selection_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_metal_compile_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--entry",
+        action="append",
+        default=None,
+        help=(
+            "Kernel entry point name(s) to compile when input is a .metal file "
+            "(repeatable; defaults to all entries in the file)."
+        ),
+    )
+    parser.add_argument(
+        "--msl",
+        default="4.0",
+        choices=_SUPPORTED_MSL_VERSIONS,
+        help="MSL language version when compiling a .metal file (default: 4.0).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Create the argument parser for ``agx-disasm``."""
     parser = argparse.ArgumentParser(
@@ -226,22 +599,46 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    list_parser = subparsers.add_parser("list", help="List kernels inside an archive or .metallib.")
-    list_parser.add_argument("archive", help="Path to .archive or .metallib file.")
+    list_parser = subparsers.add_parser(
+        "list",
+        help="List kernels inside an archive, .metallib, or .metal file.",
+    )
+    list_parser.add_argument(
+        "archive",
+        metavar="INPUT",
+        help="Path to .archive, .metallib, or .metal file.",
+    )
     list_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice name.")
+    _add_metal_compile_args(list_parser)
     list_parser.add_argument("--json", action="store_true", help="Emit kernel list as JSON.")
     list_parser.set_defaults(func=_cmd_list)
 
-    info_parser = subparsers.add_parser("info", help="Show archive slice, symbols, and sizes.")
-    info_parser.add_argument("archive", help="Path to .archive or .metallib file.")
+    info_parser = subparsers.add_parser(
+        "info",
+        help="Show archive slice, symbols, and pipeline metadata.",
+    )
+    info_parser.add_argument(
+        "archive",
+        metavar="INPUT",
+        help="Path to .archive, .metallib, or .metal file.",
+    )
     info_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice name.")
     _add_kernel_selection_args(info_parser)
+    _add_metal_compile_args(info_parser)
     info_parser.set_defaults(func=_cmd_info)
 
-    disasm_parser = subparsers.add_parser("disasm", help="Disassemble _agc.main from an archive.")
-    disasm_parser.add_argument("archive", help="Path to .archive or .metallib file.")
+    disasm_parser = subparsers.add_parser(
+        "disasm",
+        help="Disassemble or summarize _agc.main from an archive, .metallib, or .metal file.",
+    )
+    disasm_parser.add_argument(
+        "archive",
+        metavar="INPUT",
+        help="Path to .archive, .metallib, or .metal file.",
+    )
     disasm_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice name.")
     _add_kernel_selection_args(disasm_parser)
+    _add_metal_compile_args(disasm_parser)
     disasm_parser.add_argument(
         "--preamble",
         action="store_true",
@@ -260,6 +657,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print scoreboard, wait, barrier drain, and stall analysis.",
     )
     fmt_group = disasm_parser.add_mutually_exclusive_group()
+    fmt_group.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print a compact summary (metadata, mix, loops, stalls) without instructions.",
+    )
     fmt_group.add_argument("--dot", action="store_true", help="Emit CFG in Graphviz DOT format.")
     fmt_group.add_argument(
         "--json",
