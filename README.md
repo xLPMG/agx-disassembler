@@ -15,13 +15,14 @@ Inspect a `.metal` kernel directly (or pass a prebuilt `.archive` / `.metallib`)
 ```bash
 .venv/bin/python -m agx_disasm info examples/01_add_const/kernel.metal
 .venv/bin/python -m agx_disasm disasm --summary examples/01_add_const/kernel.metal
-.venv/bin/python -m agx_disasm disasm --cfg --dataflow --stalls examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm disasm --cfg --dataflow --stalls --counts examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm stats --table examples/0*/kernel.metal
 ```
 
 Output on `applegpu_g15s`:
 
 ```text
-block_0x0040 (0x0040..0x006a, preds=[-], succs=[-]):
+block_0x0040 (0x0040..0x006a, insts=5, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
   0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in
   0052  09b1140180c0                      f32_alu       fadd32.imm r0, 1.0, r0
@@ -48,8 +49,9 @@ All subcommands accept `.archive`, native `.metallib`, or `.metal` source files 
 
 - `list <input>` — list kernels inside a file (`--json`, `--arch`, `--entry`, `--msl`)
 - `info <input>` — print slice architecture, symbols, register/threadgroup/spill counts, and buffer bindings (`--kernel`, `--all-kernels`)
-- `disasm <input>` — disassemble or summarize `_agc.main` with optional `--summary`, `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
-- `diff <input_a> <input_b>` — compare two kernel variants side-by-side (`gpr_count`, `spill_bytes`, `threadgroup_memory_bytes`, instruction/loop mix, peak live regs, barriers/stalls; supports `--kernel-a/--kernel-b`, `--entry-a/--entry-b`, `--arch-a/--arch-b`, `--json`)
+- `disasm <input>` — disassemble or summarize `_agc.main` with optional `--summary`, `--preamble`, `--cfg`, `--loops`, `--dataflow`, `--stalls`, `--counts`, `--dot`, `--json`, `--no-hex`, `--kernel`, `--all-kernels`
+- `stats <input>...` — count instructions and bytes by `kind`, `mnemonic`, and `subop` (kernel-wide and per-loop) across single kernels, `--all-kernels`, or corpus directories (`--glob`, `--group`, `--loops-only`, `--top`, `--table`, `--no-aggregate`, `--csv`, `--json`)
+- `diff <input_a> <input_b>` — compare two kernel variants side-by-side (`gpr_count`, `spill_bytes`, `threadgroup_memory_bytes`, instruction/loop mix, peak live regs, barriers/stalls; supports `--by-mnemonic`, `--by-subop`, `--kernel-a/--kernel-b`, `--entry-a/--entry-b`, `--arch-a/--arch-b`, `--json`)
 
 Helper scripts in `scripts/`:
 

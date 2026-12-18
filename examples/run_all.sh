@@ -32,8 +32,14 @@ for dir in "$ROOT"/examples/0*; do
 done
 
 echo "========================================"
-echo "Comparing 01_add_const vs 02_loop_sum with agx-disasm diff..."
-PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm diff \
+echo "Instruction count table across all examples (agx-disasm stats --table)..."
+PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm stats --table --group mnemonic --top 10 \
+    "$ROOT"/examples/0*/kernel.metal
+echo
+
+echo "========================================"
+echo "Comparing 01_add_const vs 02_loop_sum with agx-disasm diff --by-subop..."
+PYTHONPATH="$ROOT/src" "$PYTHON" -m agx_disasm diff --by-subop \
     "$ROOT/examples/01_add_const/kernel.metal" \
     "$ROOT/examples/02_loop_sum/kernel.metal"
 echo

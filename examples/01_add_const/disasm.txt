@@ -3,10 +3,10 @@
 000a  0e000000                          stop
 ; ... 50 bytes nop (0x0600) padding ...
 
-; source=examples/01_add_const/kernel.metal arch=applegpu_g15s coverage=100.0%
-; CFG blocks=1 loops=0
+; source=examples/01_add_const/kernel.metal arch=applegpu_g15s insts=5 coverage=100.0%
+; CFG blocks=1 loops=0 insts=5
 
-block_0x0040 (0x0040..0x006a, preds=[-], succs=[-]):
+block_0x0040 (0x0040..0x006a, insts=5, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
   0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in
   0052  09b1140180c0                      f32_alu       fadd32.imm r0, 1.0, r0
@@ -29,3 +29,33 @@ BLOCK STALLS:
 
 ASYNC DEPENDENCIES:
   0x0044(device_load:device) -> 0x0052(f32_alu) [r0l,r0h] dist=0 alu=0 wait=0x0052 (severity=high)
+
+INSTRUCTION COUNTS: probe (applegpu_g15s)
+  source: examples/01_add_const/kernel.metal
+  totals: 5 insts, 42B (decoded=42B, unknown=0B)
+  mix: mma=0 (0.0%)  fp_alu=1 (20.0%)  int_alu=0 (0.0%)  mov_sr=1 (20.0%)  mem=2 (40.0%)  ctrl=1 (20.0%)  |  alu+mma/mem=0.50  fp+mma/mem=0.50
+
+  BY KIND:
+    Name               Count   Inst%   Bytes   Byte%
+    ------------------------------------------------
+    mem                    2   40.0%      28   66.7%
+    alu                    2   40.0%      10   23.8%
+    stop                   1   20.0%       4    9.5%
+
+  BY MNEMONIC:
+    Name               Count   Inst%   Bytes   Byte%
+    ------------------------------------------------
+    device_load            1   20.0%      14   33.3%
+    device_store           1   20.0%      14   33.3%
+    f32_alu                1   20.0%       6   14.3%
+    get_sr                 1   20.0%       4    9.5%
+    stop                   1   20.0%       4    9.5%
+
+  BY SUBOP:
+    Name                 Count   Inst%   Bytes   Byte%
+    --------------------------------------------------
+    device_load              1   20.0%      14   33.3%
+    device_store             1   20.0%      14   33.3%
+    f32_alu/fadd32.imm       1   20.0%       6   14.3%
+    get_sr                   1   20.0%       4    9.5%
+    stop                     1   20.0%       4    9.5%

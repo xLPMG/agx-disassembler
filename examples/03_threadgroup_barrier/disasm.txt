@@ -1,7 +1,7 @@
-; source=examples/03_threadgroup_barrier/kernel.metal arch=applegpu_g15s coverage=100.0%
-; CFG blocks=1 loops=0
+; source=examples/03_threadgroup_barrier/kernel.metal arch=applegpu_g15s insts=10 coverage=100.0%
+; CFG blocks=1 loops=0 insts=10
 
-block_0x0040 (0x0040..0x009e, preds=[-], succs=[-]):
+block_0x0040 (0x0040..0x009e, insts=10, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
   0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in0
   0052  24a71006                          get_sr        r2l, tgit_linear
@@ -25,3 +25,41 @@ BARRIER DRAINS:
 ASYNC DEPENDENCIES:
   0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] dist=3 alu=3 wait=0x006a (severity=medium)
   0x007e(threadgroup_load:threadgroup) -> 0x008c(device_store) [r0l,r0h] dist=0 alu=0 wait=0x008c (severity=high)
+
+INSTRUCTION COUNTS: probe (applegpu_g15s)
+  source: examples/03_threadgroup_barrier/kernel.metal
+  totals: 10 insts, 94B (decoded=94B, unknown=0B)
+  mix: mma=0 (0.0%)  fp_alu=0 (0.0%)  int_alu=2 (20.0%)  mov_sr=2 (20.0%)  mem=4 (40.0%)  ctrl=2 (20.0%)  |  alu+mma/mem=0.50  fp+mma/mem=0.00
+
+  BY KIND:
+    Name               Count   Inst%   Bytes   Byte%
+    ------------------------------------------------
+    mem                    4   40.0%      56   59.6%
+    alu                    4   40.0%      28   29.8%
+    sync                   1   10.0%       6    6.4%
+    stop                   1   10.0%       4    4.3%
+
+  BY MNEMONIC:
+    Name                  Count   Inst%   Bytes   Byte%
+    ---------------------------------------------------
+    bitop                     2   20.0%      20   21.3%
+    get_sr                    2   20.0%       8    8.5%
+    device_load               1   10.0%      14   14.9%
+    device_store              1   10.0%      14   14.9%
+    threadgroup_load          1   10.0%      14   14.9%
+    threadgroup_store         1   10.0%      14   14.9%
+    threadgroup_barrier       1   10.0%       6    6.4%
+    stop                      1   10.0%       4    4.3%
+
+  BY SUBOP:
+    Name                  Count   Inst%   Bytes   Byte%
+    ---------------------------------------------------
+    get_sr                    2   20.0%       8    8.5%
+    device_load               1   10.0%      14   14.9%
+    device_store              1   10.0%      14   14.9%
+    threadgroup_load          1   10.0%      14   14.9%
+    threadgroup_store         1   10.0%      14   14.9%
+    bitop/and                 1   10.0%      10   10.6%
+    bitop/xor                 1   10.0%      10   10.6%
+    threadgroup_barrier       1   10.0%       6    6.4%
+    stop                      1   10.0%       4    4.3%

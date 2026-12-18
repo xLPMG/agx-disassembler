@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
 from agx_disasm import (
     KernelBinary,
     analyze_dataflow,
+    analyze_kernel_stats,
     analyze_scoreboard,
     build_cfg,
     decode,
@@ -81,11 +82,14 @@ def analyze_binary(binary: KernelBinary, from_archive: bool) -> None:
     cfg = build_cfg(result)
     df = analyze_dataflow(cfg)
     sb = analyze_scoreboard(cfg, df)
+    kstats = analyze_kernel_stats(binary, result=result, cfg=cfg)
 
     print(
-        f"Decoded: {len(result.instructions)} instructions, {result.total_bytes} bytes, "
+        f"Decoded: {result.decoded_instruction_count} instructions, {result.total_bytes} bytes, "
         f"coverage={result.coverage_pct:.1f}%, invalid_branches={len(result.invalid_branch_targets)}"
     )
+    print(f"Instruction kinds: {kstats.kernel.kind_counts()}")
+    print(f"Instruction subops: {kstats.kernel.subop_counts()}")
     print()
     print(format_disassembly(result))
     print()

@@ -17,17 +17,18 @@ Self-contained examples showing Metal Shading Language (`.metal`) inputs, compil
 ```bash
 .venv/bin/python -m agx_disasm info examples/01_add_const/kernel.metal
 .venv/bin/python -m agx_disasm disasm --summary examples/02_loop_sum/kernel.metal
-.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls --counts examples/01_add_const/kernel.metal
+.venv/bin/python -m agx_disasm stats --table examples/0*/kernel.metal
 ```
 
 ## Included examples
 
 | Example | Input | Saved `applegpu_g15s` outputs | What it demonstrates |
 | --- | --- | --- | --- |
-| `01_add_const` | [kernel.metal](01_add_const/kernel.metal) | [info.txt](01_add_const/info.txt), [disasm.txt](01_add_const/disasm.txt), [analysis.json](01_add_const/analysis.json) | Minimal compute kernel, `_agc.main.constant_program` preamble (`--preamble`), buffer/attribute reflection, and full JSON export (`--json`). |
-| `02_loop_sum` | [kernel.metal](02_loop_sum/kernel.metal) | [info.txt](02_loop_sum/info.txt), [disasm.txt](02_loop_sum/disasm.txt), [cfg.dot](02_loop_sum/cfg.dot) | Dynamic `for` loop, 5-block CFG, natural loop detection (`--loops`), loop register pressure, and Graphviz DOT export (`--dot`). |
-| `03_threadgroup_barrier` | [kernel.metal](03_threadgroup_barrier/kernel.metal) | [info.txt](03_threadgroup_barrier/info.txt), [disasm.txt](03_threadgroup_barrier/disasm.txt) | Shared `threadgroup` memory loads/stores (`256B` reported in metadata) and `threadgroup_barrier` async drain tracking (`--stalls`). |
-| `04_simdgroup_mma` | [kernel.metal](04_simdgroup_mma/kernel.metal) | [info.txt](04_simdgroup_mma/info.txt), [disasm.txt](04_simdgroup_mma/disasm.txt) | 8x8 `simdgroup_multiply_accumulate` (`mma`), 3 in-flight `device_load` ops, and async producer-to-consumer stall distances. |
+| `01_add_const` | [kernel.metal](01_add_const/kernel.metal) | [info.txt](01_add_const/info.txt), [disasm.txt](01_add_const/disasm.txt), [analysis.json](01_add_const/analysis.json) | Minimal compute kernel, `_agc.main.constant_program` preamble (`--preamble`), instruction count histograms (`--counts`), reflection, and full JSON export (`--json`). |
+| `02_loop_sum` | [kernel.metal](02_loop_sum/kernel.metal) | [info.txt](02_loop_sum/info.txt), [disasm.txt](02_loop_sum/disasm.txt), [summary.txt](02_loop_sum/summary.txt), [cfg.dot](02_loop_sum/cfg.dot) | Dynamic `for` loop, 5-block CFG, natural loop detection (`--loops`), kernel/loop instruction counts (`--summary`, `--counts`), and Graphviz DOT export (`--dot`). |
+| `03_threadgroup_barrier` | [kernel.metal](03_threadgroup_barrier/kernel.metal) | [info.txt](03_threadgroup_barrier/info.txt), [disasm.txt](03_threadgroup_barrier/disasm.txt) | Shared `threadgroup` memory loads/stores (`256B` reported in metadata), `threadgroup_barrier` async drain tracking (`--stalls`), and opcode mix histograms (`--counts`). |
+| `04_simdgroup_mma` | [kernel.metal](04_simdgroup_mma/kernel.metal) | [info.txt](04_simdgroup_mma/info.txt), [disasm.txt](04_simdgroup_mma/disasm.txt) | 8x8 `simdgroup_multiply_accumulate` (`mma`), 3 in-flight `device_load` ops, async stall distances, and compute-vs-address instruction mix (`--counts`). |
 
 ## Running the scripts
 
@@ -66,11 +67,19 @@ Run with no arguments to decode an embedded 42-byte `applegpu_g15s` kernel (`01_
 .venv/bin/python -m agx_disasm disasm --kernel my_kernel --cfg /tmp/multi.archive
 ```
 
+- **Instruction count histograms, corpus tables, and CSV export:**
+
+```bash
+.venv/bin/python -m agx_disasm stats --group subop examples/02_loop_sum/kernel.metal
+.venv/bin/python -m agx_disasm stats --table examples/0*/kernel.metal
+.venv/bin/python -m agx_disasm stats --csv --glob '*.archive' /path/to/corpus
+```
+
 - **Compare two kernel variants side-by-side:**
 
 ```bash
 .venv/bin/python -m agx_disasm diff examples/01_add_const/kernel.metal examples/02_loop_sum/kernel.metal
-.venv/bin/python -m agx_disasm diff --entry-a kernel_v1 --entry-b kernel_v2 kernels.metal kernels.metal
+.venv/bin/python -m agx_disasm diff --by-subop --entry-a kernel_v1 --entry-b kernel_v2 kernels.metal kernels.metal
 ```
 
 - **Render a CFG with Graphviz:**

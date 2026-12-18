@@ -12,8 +12,9 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/cfg.py`: Basic blocks, dominators, and natural loop detection.
 - `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
 - `src/agx_disasm/scoreboard.py`: Async producer/wait tracking, barrier drains, and static stall summaries.
-- `src/agx_disasm/diff.py`: Side-by-side static metric comparison between two kernels (metadata, instruction/loop mix, liveness, and stalls).
-- `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `diff`, `--summary`, and direct `.metal` compilation via `build/archive`).
+- `src/agx_disasm/stats.py`: Instruction and byte count histograms (`kind`, `mnemonic`, `subop`), functional mix ratios, and multi-kernel/corpus table & CSV summaries.
+- `src/agx_disasm/diff.py`: Side-by-side static metric comparison between two kernels (metadata, instruction/loop mix with kind/mnemonic/subop granularity, liveness, and stalls).
+- `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, and direct `.metal` compilation via `build/archive`).
 - `tools/archive.mm`: Native Metal compiler wrapper producing `MTLBinaryArchive` files.
 - `probes/`: Differential probe families exporting `PROBES: Dict[str, Tuple[str, str]]`.
 - `scripts/`: Setup, test, probe inspection, bit-diff, cross-arch diff, and coverage scripts.
@@ -59,10 +60,11 @@ Run from the repository root:
 # Measure decode coverage across a directory of .archive files
 ./scripts/coverage.py --corpus /path/to/archives --glob '*.archive'
 
-# CLI disassembly, compact summary, or side-by-side diff (accepts .archive, .metallib, or .metal)
+# CLI disassembly, instruction stats, compact summary, or side-by-side diff (accepts .archive, .metallib, or .metal)
 .venv/bin/python -m agx_disasm disasm --summary path/to/kernel.metal
-.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls path/to/kernel.archive
-.venv/bin/python -m agx_disasm diff path/to/a.metal path/to/b.metal
+.venv/bin/python -m agx_disasm disasm --cfg --loops --dataflow --stalls --counts path/to/kernel.archive
+.venv/bin/python -m agx_disasm stats --table path/to/corpus/
+.venv/bin/python -m agx_disasm diff --by-subop path/to/a.metal path/to/b.metal
 ```
 
 ## Code conventions

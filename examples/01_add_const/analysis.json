@@ -114,9 +114,29 @@
     "decoded_bytes": 42,
     "instruction_count": 5,
     "invalid_branch_targets": [],
+    "kind_counts": {
+      "alu": 2,
+      "mem": 2,
+      "stop": 1
+    },
     "main_offset": 64,
+    "mnemonic_counts": {
+      "device_load": 1,
+      "device_store": 1,
+      "f32_alu": 1,
+      "get_sr": 1,
+      "stop": 1
+    },
+    "subop_counts": {
+      "device_load": 1,
+      "device_store": 1,
+      "f32_alu/fadd32.imm": 1,
+      "get_sr": 1,
+      "stop": 1
+    },
     "total_bytes": 42,
-    "unknown_bytes": 0
+    "unknown_bytes": 0,
+    "unknown_span_count": 0
   },
   "instructions": [
     {
@@ -388,11 +408,11 @@
     "stats": [
       {
         "name": "total",
-        "value": 260467
+        "value": 253587
       },
       {
         "name": "backend",
-        "value": 66567
+        "value": 63162
       }
     ],
     "threadgroup_memory_bytes": 0,
