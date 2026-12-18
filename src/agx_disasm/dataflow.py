@@ -1,6 +1,6 @@
 """Dataflow, liveness, register-pressure, and loop-summary analyses for AGX CFGs."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
@@ -16,6 +16,7 @@ from agx_disasm.metadata import (
     metadata_to_dict,
     preamble_to_dict,
 )
+from agx_disasm.stats import count_instructions, subop_label
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class LoopSummary:
         live_in_half_regs: Number of GPR half-slots live on entry to the loop header.
         uniform_regs_read: Sorted tuple of 32-bit uniform register indices read in the loop.
         unknown_span_count: Number of coalesced unknown byte spans inside ``blocks``.
+        subop_counts: Decoded instruction count grouped by ``subop_label(inst)``.
     """
 
     header: int
@@ -95,6 +97,7 @@ class LoopSummary:
     live_in_half_regs: int
     uniform_regs_read: Tuple[int, ...]
     unknown_span_count: int = 0
+    subop_counts: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -377,6 +380,7 @@ def _summarize_loop(
     total_bytes = 0
     raw_kind_counts: Dict[str, int] = {}
     raw_mnemonic_counts: Dict[str, int] = {}
+    raw_subop_counts: Dict[str, int] = {}
     peak_half = 0
     peak_full = 0
     uniform_indices: Set[int] = set()
@@ -406,6 +410,11 @@ def _summarize_loop(
                 raw_mnemonic_counts[inst.mnemonic] += 1
             else:
                 raw_mnemonic_counts[inst.mnemonic] = 1
+            s_key = subop_label(inst)
+            if s_key in raw_subop_counts:
+                raw_subop_counts[s_key] += 1
+            else:
+                raw_subop_counts[s_key] = 1
             uniform_indices.update(_inst_uniform_indices(inst.reads))
 
     kind_counts: Dict[str, int] = {}
@@ -415,6 +424,10 @@ def _summarize_loop(
     mnemonic_counts: Dict[str, int] = {}
     for key in sorted(raw_mnemonic_counts):
         mnemonic_counts[key] = raw_mnemonic_counts[key]
+
+    subop_counts: Dict[str, int] = {}
+    for key in sorted(raw_subop_counts):
+        subop_counts[key] = raw_subop_counts[key]
 
     live_in_half = 0
     if loop.header in block_liveness:
@@ -433,6 +446,7 @@ def _summarize_loop(
         live_in_half_regs=live_in_half,
         uniform_regs_read=tuple(sorted(uniform_indices)),
         unknown_span_count=unknown_spans,
+        subop_counts=subop_counts,
     )
 
 
@@ -547,6 +561,9 @@ def format_dataflow(cfg: CFG, df: DataflowResult) -> str:
             mnem_parts: List[str] = []
             for key in summary.mnemonic_counts:
                 mnem_parts.append(f"{key}={summary.mnemonic_counts[key]}")
+            subop_parts: List[str] = []
+            for key in summary.subop_counts:
+                subop_parts.append(f"{key}={summary.subop_counts[key]}")
             lines.append(
                 f"  LOOP header=BB_0x{summary.header:04x} blocks=[{blk_str}] back_edges=[{back_str}]"
             )
@@ -557,6 +574,8 @@ def format_dataflow(cfg: CFG, df: DataflowResult) -> str:
             )
             lines.append(f"    kinds={{{', '.join(kind_parts)}}}")
             lines.append(f"    mnemonics={{{', '.join(mnem_parts)}}}")
+            if subop_parts:
+                lines.append(f"    subops={{{', '.join(subop_parts)}}}")
             lines.append(f"    uniforms_read={_format_uniforms(summary.uniform_regs_read)}")
 
     return "\n".join(lines)
@@ -802,6 +821,8 @@ def to_json_dict(
             }
         )
 
+    kernel_scope = count_instructions(result.instructions, label="kernel")
+
     df_loops: List[Dict[str, object]] = []
     for summary in df.loop_summaries:
         df_loops.append(
@@ -814,6 +835,7 @@ def to_json_dict(
                 "total_bytes": summary.total_bytes,
                 "kind_counts": summary.kind_counts,
                 "mnemonic_counts": summary.mnemonic_counts,
+                "subop_counts": summary.subop_counts,
                 "peak_half_regs": summary.peak_half_regs,
                 "peak_regs": summary.peak_regs,
                 "live_in_half_regs": summary.live_in_half_regs,
@@ -840,6 +862,9 @@ def to_json_dict(
             "coverage_pct": result.coverage_pct,
             "instruction_count": result.decoded_instruction_count,
             "unknown_span_count": result.unknown_span_count,
+            "kind_counts": kernel_scope.kind_counts(),
+            "mnemonic_counts": kernel_scope.mnemonic_counts(),
+            "subop_counts": kernel_scope.subop_counts(),
             "invalid_branch_targets": bad_branches,
         },
         "instructions": instructions_list,

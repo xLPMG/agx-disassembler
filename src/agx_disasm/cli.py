@@ -39,6 +39,7 @@ from agx_disasm.scoreboard import (
 )
 from agx_disasm.stats import (
     analyze_kernel_stats,
+    count_instructions,
     format_kernel_stats,
     kernel_stats_to_dict,
 )
@@ -221,19 +222,14 @@ def _format_uniform_ranges(indices: Sequence[int]) -> str:
     return ", ".join(ranges)
 
 
-def _count_instruction_kinds(result: DecodeResult) -> Dict[str, int]:
-    raw_counts: Dict[str, int] = {}
-    for inst in result.instructions:
-        if inst.is_unknown:
-            continue
-        if inst.kind in raw_counts:
-            raw_counts[inst.kind] += 1
-        else:
-            raw_counts[inst.kind] = 1
-    ordered: Dict[str, int] = {}
-    for key in sorted(raw_counts):
-        ordered[key] = raw_counts[key]
-    return ordered
+def _format_ranked_counts(counts: Dict[str, int]) -> str:
+    if not counts:
+        return "none"
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    parts: List[str] = []
+    for name, cnt in ranked:
+        parts.append(f"{name}={cnt}")
+    return ", ".join(parts)
 
 
 def format_kernel_summary(
@@ -247,8 +243,8 @@ def format_kernel_summary(
 ) -> str:
     """Format a compact kernel summary without printing individual instructions.
 
-    Combines pipeline metadata, instruction-kind mix, register-pressure/dataflow
-    totals, scoreboard/stall totals, and per-loop summaries.
+    Combines pipeline metadata, instruction kind/mnemonic/subop counts,
+    register-pressure/dataflow totals, scoreboard/stall totals, and per-loop summaries.
 
     Args:
         binary: Extracted kernel binary metadata.
@@ -263,11 +259,14 @@ def format_kernel_summary(
         Multi-line compact summary report.
     """
     label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
-    kind_counts = _count_instruction_kinds(result)
+    kernel_scope = count_instructions(result.instructions, label="kernel")
+    kind_counts = kernel_scope.kind_counts()
     kind_parts: List[str] = []
     for key in kind_counts:
         kind_parts.append(f"{key}={kind_counts[key]}")
     kinds_str = ", ".join(kind_parts) if kind_parts else "none"
+    mnemonics_str = _format_ranked_counts(kernel_scope.mnemonic_counts())
+    subops_str = _format_ranked_counts(kernel_scope.subop_counts())
 
     block_word = "block" if len(cfg.blocks) == 1 else "blocks"
     loop_word = "loop" if len(cfg.loops) == 1 else "loops"
@@ -286,6 +285,8 @@ def format_kernel_summary(
         ),
         f"  cfg: {len(cfg.blocks)} {block_word}, {len(cfg.loops)} {loop_word}",
         f"  kinds: {kinds_str}",
+        f"  mnemonics: {mnemonics_str}",
+        f"  subops: {subops_str}",
     ]
     if preamble is not None:
         lines.append(
@@ -375,6 +376,8 @@ def format_kernel_summary(
                 f"live_in_half={summary.live_in_half_regs}"
             )
             lines.append(f"    kinds: {', '.join(l_kind_parts)}")
+            lines.append(f"    mnemonics: {_format_ranked_counts(summary.mnemonic_counts)}")
+            lines.append(f"    subops: {_format_ranked_counts(summary.subop_counts)}")
             if summary.header in stall_by_header:
                 ls = stall_by_header[summary.header]
                 min_s = str(ls.min_distance) if ls.min_distance is not None else "none"

@@ -193,7 +193,7 @@ class DataflowTests(unittest.TestCase):
         sized = (
             Instruction(0x00, b"\x00" * 4, "mov_imm", "", "alu", None, False, "", writes=(reg_r(0),)),
             Instruction(0x04, b"\x00" * 4, "if_icmp", "", "branch", 0x0C, False, "", reads=(reg_r(0), reg_u(2))),
-            Instruction(0x08, b"\x00" * 2, "iadd", "", "alu", None, False, "", reads=(reg_r(0), reg_u(4)), writes=(reg_r(0),)),
+            Instruction(0x08, b"\x00" * 2, "iadd_isub", "", "alu", None, False, "", reads=(reg_r(0), reg_u(4)), writes=(reg_r(0),), subop="iadd"),
             Instruction(0x0A, b"\x00" * 2, "jmp", "", "branch", 0x04, False, "unconditional"),
             Instruction(0x0C, b"\x00" * 4, "stop", "", "stop", None, False, ""),
         )
@@ -209,7 +209,8 @@ class DataflowTests(unittest.TestCase):
         self.assertEqual(loop_sum.instruction_count, 3)
         self.assertEqual(loop_sum.total_bytes, 8)
         self.assertEqual(loop_sum.kind_counts, {"alu": 1, "branch": 2})
-        self.assertEqual(loop_sum.mnemonic_counts, {"iadd": 1, "if_icmp": 1, "jmp": 1})
+        self.assertEqual(loop_sum.mnemonic_counts, {"iadd_isub": 1, "if_icmp": 1, "jmp": 1})
+        self.assertEqual(loop_sum.subop_counts, {"iadd_isub/iadd": 1, "if_icmp": 1, "jmp": 1})
         self.assertEqual(loop_sum.peak_half_regs, 2)
         self.assertEqual(loop_sum.peak_regs, 1)
         self.assertEqual(loop_sum.live_in_half_regs, 2)
@@ -229,6 +230,7 @@ class DataflowTests(unittest.TestCase):
         text = format_dataflow(cfg, df)
         self.assertIn("DATAFLOW SUMMARY:", text)
         self.assertIn("LOOP SUMMARIES:", text)
+        self.assertIn("subops={iadd_isub/iadd=1, if_icmp=1, jmp=1}", text)
         self.assertIn("uniforms_read=u2, u4", text)
 
         dot_plain = format_cfg_dot(cfg)
@@ -253,10 +255,17 @@ class DataflowTests(unittest.TestCase):
         self.assertEqual(payload["decode"]["unknown_bytes"], 0)
         self.assertEqual(payload["decode"]["instruction_count"], 5)
         self.assertEqual(payload["decode"]["unknown_span_count"], 0)
+        self.assertEqual(payload["decode"]["kind_counts"], {"alu": 2, "branch": 2, "stop": 1})
+        self.assertEqual(payload["decode"]["mnemonic_counts"]["iadd_isub"], 1)
+        self.assertEqual(payload["decode"]["subop_counts"]["iadd_isub/iadd"], 1)
         self.assertEqual(payload["dataflow"]["peak_regs"], 1)
         self.assertEqual(len(payload["dataflow"]["loop_summaries"]), 1)
         self.assertEqual(payload["dataflow"]["loop_summaries"][0]["total_bytes"], 8)
         self.assertEqual(payload["dataflow"]["loop_summaries"][0]["unknown_span_count"], 0)
+        self.assertEqual(
+            payload["dataflow"]["loop_summaries"][0]["subop_counts"],
+            {"iadd_isub/iadd": 1, "if_icmp": 1, "jmp": 1},
+        )
 
     def test_loop_summary_excludes_unknown_spans_from_counts(self) -> None:
         sized = (

@@ -91,6 +91,9 @@ class CliTests(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["binary"]["arch"], "applegpu_g15s")
         self.assertEqual(payload["decode"]["unknown_bytes"], 0)
+        self.assertEqual(payload["decode"]["kind_counts"], {"alu": 2, "stop": 1})
+        self.assertEqual(payload["decode"]["mnemonic_counts"]["get_sr"], 1)
+        self.assertEqual(payload["decode"]["subop_counts"]["stop"], 1)
         self.assertIn("instructions", payload)
         self.assertIn("cfg", payload)
         self.assertIn("dataflow", payload)
@@ -276,8 +279,12 @@ class CliTests(unittest.TestCase):
         self.assertIn("DATAFLOW:", summary_out)
         self.assertIn("SCOREBOARD / STALLS:", summary_out)
         self.assertIn("high_stalls=1", summary_out)
+        self.assertIn("mnemonics:", summary_out)
+        self.assertIn("device_load=1", summary_out)
+        self.assertIn("subops:", summary_out)
+        self.assertIn("f32_alu/fmul32.imm=1", summary_out)
         # Compact summary must not dump raw disassembled instructions.
-        self.assertNotIn("device_load", summary_out)
+        self.assertNotIn("reg=r0, base=u0:u1", summary_out)
         self.assertNotIn("0x0040:", summary_out)
 
         stderr_buf = io.StringIO()
