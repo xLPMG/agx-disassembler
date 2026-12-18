@@ -37,8 +37,14 @@ from agx_disasm.scoreboard import (
     analyze_scoreboard,
     format_scoreboard,
 )
+from agx_disasm.stats import (
+    analyze_kernel_stats,
+    format_kernel_stats,
+    kernel_stats_to_dict,
+)
 
 _SUPPORTED_MSL_VERSIONS: Tuple[str, ...] = ("3.1", "3.2", "4.0")
+_STATS_GROUPS: Tuple[str, ...] = ("all", "kind", "mnemonic", "subop")
 
 
 def find_archive_compiler(explicit: Optional[str] = None) -> Path:
@@ -528,7 +534,7 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
             sb = analyze_scoreboard(cfg, df)
             pre = decode_preamble(binary)
             print(format_kernel_summary(binary, result, cfg, df, meta, sb, preamble=pre))
-        elif args.cfg or args.loops or args.dataflow or args.stalls:
+        elif args.cfg or args.loops or args.dataflow or args.stalls or args.counts:
             if args.preamble:
                 pre = decode_preamble(binary)
                 if pre is not None:
@@ -561,6 +567,11 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                     print()
                 sb = analyze_scoreboard(cfg, df)
                 print(format_scoreboard(cfg, sb))
+            if args.counts:
+                if args.cfg or args.loops or args.dataflow or args.stalls:
+                    print()
+                kstats = analyze_kernel_stats(binary, result=result, cfg=cfg)
+                print(format_kernel_stats(kstats))
         else:
             if args.preamble:
                 pre = decode_preamble(binary)
@@ -590,6 +601,41 @@ def _load_single_binary(
     if was_compiled:
         return replace(loaded, source_path=input_path)
     return loaded
+
+
+def _cmd_stats(args: argparse.Namespace) -> int:
+    if args.top is not None and args.top <= 0:
+        raise ValueError(f"--top must be a positive integer, got {args.top}")
+    is_multi, binaries = _load_binaries(args)
+    all_stats = []
+    for binary in binaries:
+        all_stats.append(analyze_kernel_stats(binary))
+
+    if args.json:
+        if is_multi:
+            payload: Dict[str, object] = {
+                "source_path": args.archive,
+                "kernels": [kernel_stats_to_dict(ks) for ks in all_stats],
+            }
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(json.dumps(kernel_stats_to_dict(all_stats[0]), indent=2, sort_keys=True))
+        return 0
+
+    for idx, kstats in enumerate(all_stats):
+        if is_multi:
+            if idx > 0:
+                print()
+            print(f"=== kernel [{binaries[idx].kernel_index}] {kstats.label} ===")
+        print(
+            format_kernel_stats(
+                kstats,
+                group=args.group,
+                loops_only=args.loops_only,
+                top=args.top,
+            )
+        )
+    return 0
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
@@ -714,6 +760,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print scoreboard, wait, barrier drain, and stall analysis.",
     )
+    disasm_parser.add_argument(
+        "--counts",
+        action="store_true",
+        help="Print instruction count histograms by kind, mnemonic, and subop.",
+    )
     fmt_group = disasm_parser.add_mutually_exclusive_group()
     fmt_group.add_argument(
         "--summary",
@@ -728,6 +779,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     disasm_parser.add_argument("--no-hex", action="store_true", help="Omit raw hex bytes.")
     disasm_parser.set_defaults(func=_cmd_disasm)
+
+    stats_parser = subparsers.add_parser(
+        "stats",
+        help="Count instructions and bytes by kind, mnemonic, and subop (kernel-wide and per-loop).",
+    )
+    stats_parser.add_argument(
+        "archive",
+        metavar="INPUT",
+        help="Path to .archive, .metallib, or .metal file.",
+    )
+    stats_parser.add_argument("--arch", default=None, help="Optional applegpu_* slice name.")
+    _add_kernel_selection_args(stats_parser)
+    _add_metal_compile_args(stats_parser)
+    stats_parser.add_argument(
+        "--group",
+        default="all",
+        choices=_STATS_GROUPS,
+        help="Histogram grouping to display (default: all).",
+    )
+    stats_parser.add_argument(
+        "--loops-only",
+        action="store_true",
+        help="Show only per-loop instruction count histograms.",
+    )
+    stats_parser.add_argument(
+        "--top",
+        type=int,
+        default=None,
+        help="Limit each histogram table to the top N entries.",
+    )
+    stats_parser.add_argument("--json", action="store_true", help="Emit instruction stats as JSON.")
+    stats_parser.set_defaults(func=_cmd_stats)
 
     diff_parser = subparsers.add_parser(
         "diff",

@@ -504,6 +504,65 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["b"]["source_path"], "b.metal")
         self.assertGreater(len(payload["deltas"]), 5)
 
+    def test_disasm_counts_and_stats_subcommand(self) -> None:
+        code = bytes.fromhex(
+            "1ca01006"                      # get_sr r1, tid.x
+            "6710440000012000510100404600"  # device_load reg=r0
+            "09b9150180c0"                  # f32_alu fmul32.imm r0
+            "e700540001012100110000901100"  # device_store reg=r0
+            "0e000000"                      # stop
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=code,
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="cnt123",
+            source_path="counts.archive",
+            name="count_kern",
+        )
+
+        # Composable disasm --cfg --counts
+        cfg_counts = self._run_cli(["disasm", "--cfg", "--counts", "counts.archive"], binary)
+        self.assertIn("; CFG blocks=1 loops=0 insts=5", cfg_counts)
+        self.assertIn("INSTRUCTION COUNTS: count_kern (applegpu_g15s)", cfg_counts)
+        self.assertIn("f32_alu/fmul32.imm", cfg_counts)
+
+        # Standalone disasm --counts
+        only_counts = self._run_cli(["disasm", "--counts", "counts.archive"], binary)
+        self.assertIn("INSTRUCTION COUNTS: count_kern", only_counts)
+        self.assertIn("BY SUBOP:", only_counts)
+
+        # stats subcommand with --group, --top, --loops-only, --json
+        stats_sub = self._run_cli(
+            ["stats", "--group", "subop", "--top", "2", "counts.archive"],
+            binary,
+        )
+        self.assertNotIn("BY KIND:", stats_sub)
+        self.assertIn("BY SUBOP:", stats_sub)
+        self.assertIn("... (3 more omitted)", stats_sub)
+
+        stats_loops = self._run_cli(["stats", "--loops-only", "counts.archive"], binary)
+        self.assertIn("LOOP INSTRUCTION COUNTS (0): none", stats_loops)
+
+        stats_json = self._run_cli(["stats", "--json", "counts.archive"], binary)
+        payload = json.loads(stats_json)
+        self.assertEqual(payload["label"], "count_kern")
+        self.assertEqual(payload["kernel"]["decoded_instructions"], 5)
+        self.assertEqual(payload["kernel"]["subop_counts"]["f32_alu/fmul32.imm"], 1)
+
+        # Multi-kernel stats --all-kernels --json
+        buf_all = io.StringIO()
+        with patch("agx_disasm.cli.extract_kernels", return_value=(binary, self._mock_binary())):
+            with contextlib.redirect_stdout(buf_all):
+                rc = cli.main(["stats", "--all-kernels", "--json", "multi.archive"])
+        self.assertEqual(rc, 0)
+        multi_payload = json.loads(buf_all.getvalue())
+        self.assertEqual(len(multi_payload["kernels"]), 2)
+
+        with self.assertRaises(ValueError):
+            cli.main(["stats", "--top", "0", "counts.archive"])
+
 
 if __name__ == "__main__":
     unittest.main()
