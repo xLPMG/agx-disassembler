@@ -1,7 +1,7 @@
 """Byte-to-instruction decoder with unknown-span tracking and branch validation."""
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from agx_disasm.isa import DecodedOperands, Immediate, IsaProfile, Register, SyncInfo, get_isa
 from agx_disasm.macho import KernelBinary
@@ -205,7 +205,12 @@ def decode(binary: KernelBinary, isa: Optional[IsaProfile] = None) -> DecodeResu
     )
 
 
-def format_instruction(inst: Instruction, show_hex: bool = True, show_sync: bool = False) -> str:
+def format_instruction(
+    inst: Instruction,
+    show_hex: bool = True,
+    show_sync: bool = False,
+    uniform_labels: Optional[Dict[int, str]] = None,
+) -> str:
     """Format a single instruction line for human inspection."""
     parts = [f"{inst.offset:04x}"]
     if show_hex:
@@ -222,6 +227,16 @@ def format_instruction(inst: Instruction, show_hex: bool = True, show_sync: bool
     note_parts: List[str] = []
     if inst.note:
         note_parts.append(inst.note)
+    if uniform_labels:
+        seen_labels = set()
+        for reg in inst.reads:
+            if reg.file != "u":
+                continue
+            if reg.index in uniform_labels:
+                label = uniform_labels[reg.index]
+                if label not in seen_labels:
+                    seen_labels.add(label)
+                    note_parts.append(label)
     if show_sync and inst.sync is not None:
         sync_text = inst.sync.format()
         if sync_text:
@@ -235,6 +250,7 @@ def format_disassembly(
     result: DecodeResult,
     show_hex: bool = True,
     show_sync: bool = False,
+    uniform_labels: Optional[Dict[int, str]] = None,
 ) -> str:
     """Format a complete :class:`DecodeResult` as an annotated listing."""
     lines = [
@@ -246,5 +262,12 @@ def format_disassembly(
         bad = ", ".join(f"0x{src:04x}->0x{dst:04x}" for src, dst in result.invalid_branch_targets)
         lines.append(f"; WARNING invalid branch targets: {bad}")
     for inst in result.instructions:
-        lines.append(format_instruction(inst, show_hex=show_hex, show_sync=show_sync))
+        lines.append(
+            format_instruction(
+                inst,
+                show_hex=show_hex,
+                show_sync=show_sync,
+                uniform_labels=uniform_labels,
+            )
+        )
     return "\n".join(lines)

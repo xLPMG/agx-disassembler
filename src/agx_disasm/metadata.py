@@ -21,7 +21,7 @@ _ADDR_SPACE_MAP: Dict[int, str] = {
     3: "threadgroup",
 }
 
-_VERIFIED_GPU_MD_F0_FIELDS = frozenset({0, 1, 3, 9, 14, 18, 28, 41})
+_VERIFIED_GPU_MD_F0_FIELDS = frozenset({0, 1, 2, 3, 4, 9, 14, 18, 28, 41})
 _VERIFIED_LD_MD_F0_FIELDS = frozenset({2, 6, 7, 31})
 _VERIFIED_LD_MD_F3_FIELDS = frozenset({4})
 
@@ -151,24 +151,42 @@ class PipelineMetadata:
     unverified_fields: Dict[str, Dict[str, int]]
 
 
+def _field_span_bytes(table: Table, field_index: int) -> int:
+    pos = table.field_offset(field_index)
+    if pos is None:
+        return 0
+    next_offs: List[int] = [table.table_size]
+    for fj in table.present_fields():
+        other = table.field_offset(fj)
+        if other is not None and other > pos:
+            next_offs.append(other - table.offset)
+    return (table.offset + min(next_offs)) - pos
+
+
+def _read_scalar_uint(table: Table, field_index: int, default: int = 0) -> int:
+    sz = _field_span_bytes(table, field_index)
+    if sz == 0:
+        return default
+    if sz == 1:
+        val = table.read_u8(field_index)
+    elif sz == 2:
+        val = table.read_u16(field_index)
+    elif sz >= 4:
+        val = table.read_u32(field_index)
+    else:
+        val = None
+    return val if val is not None else default
+
+
 def _collect_unverified_scalars(
     table: Table,
     verified: frozenset[int],
 ) -> Dict[str, int]:
     result: Dict[str, int] = {}
-    present = table.present_fields()
-    for fi in present:
+    for fi in table.present_fields():
         if fi in verified:
             continue
-        pos = table.field_offset(fi)
-        if pos is None:
-            continue
-        next_offs: List[int] = [table.table_size]
-        for fj in present:
-            other = table.field_offset(fj)
-            if other is not None and other > pos:
-                next_offs.append(other - table.offset)
-        sz = (table.offset + min(next_offs)) - pos
+        sz = _field_span_bytes(table, fi)
         if sz == 1:
             val = table.read_u8(fi)
         elif sz == 2:
@@ -180,6 +198,42 @@ def _collect_unverified_scalars(
         if val is not None:
             result[f"f{fi}"] = val
     return result
+
+
+def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
+    """Extract verified Metal buffer-slot -> uniform-register mappings from ``__GPU_METADATA.f0``.
+
+    Provenance: probes.metadata (buf_1, buf_4, buf_with_const_u32, buf_with_const_struct,
+    buf_sparse_bindings) + probes.control_flow (loop_dynamic_short) + probes.mma (sg_mma_f16_f32_acc):
+    - ``gm_f0.f4[]`` entries with ``f0 == 5`` bind 64-bit buffer pointers:
+      ``f1`` = buffer index (default 0), ``f2`` = starting 32-bit uniform reg (default 0).
+    - ``gm_f0.f2[]`` entries with ``f0 == 5`` bind inline preloaded constant buffers:
+      ``f1`` = buffer index (default 0), ``f2`` = 32-bit word count (default 1),
+      ``f3`` = starting 32-bit uniform reg (default 0).
+    """
+    mapping: Dict[int, str] = {}
+    if gm_f0.field_offset(4) is not None:
+        for entry in gm_f0.read_vector_tables(4):
+            kind = _read_scalar_uint(entry, 0, 0)
+            if kind != 5:
+                continue
+            buf_idx = _read_scalar_uint(entry, 1, 0)
+            u_start = _read_scalar_uint(entry, 2, 0)
+            mapping[buf_idx] = f"u{u_start}:u{u_start + 1}"
+
+    if gm_f0.field_offset(2) is not None:
+        for entry in gm_f0.read_vector_tables(2):
+            kind = _read_scalar_uint(entry, 0, 0)
+            if kind != 5:
+                continue
+            buf_idx = _read_scalar_uint(entry, 1, 0)
+            words = _read_scalar_uint(entry, 2, 1)
+            u_start = _read_scalar_uint(entry, 3, 0)
+            if words <= 1:
+                mapping[buf_idx] = f"u{u_start}"
+            else:
+                mapping[buf_idx] = f"u{u_start}..u{u_start + words - 1}"
+    return mapping
 
 
 def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
@@ -230,6 +284,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
     reflection_args: List[ArgumentReflection] = []
     stats: List[CompilerStat] = []
     unverified_fields: Dict[str, Dict[str, int]] = {}
+    buf_uniform_map: Dict[int, str] = {}
 
     if "__GPU_METADATA" in sections:
         gm_root = FlatBuffer(sections["__GPU_METADATA"]).root_table()
@@ -251,6 +306,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             has_barrier = bool(barrier_flag) if barrier_flag is not None else False
             dyn_tg_bytes = gm_f0.read_u32(9)
             uses_dynamic_tg = dyn_tg_bytes is not None and dyn_tg_bytes > 0
+            buf_uniform_map = _extract_buffer_uniform_map(gm_f0)
             unv = _collect_unverified_scalars(gm_f0, _VERIFIED_GPU_MD_F0_FIELDS)
             if unv:
                 unverified_fields["__GPU_METADATA.f0"] = unv
@@ -328,6 +384,10 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
                 type_str = type_name if type_name is not None else ""
                 name_str = arg_name if arg_name is not None else ""
 
+                uniform_reg: Optional[str] = None
+                if addr_str in ("device", "constant") and idx_val in buf_uniform_map:
+                    uniform_reg = buf_uniform_map[idx_val]
+
                 bindings.append(
                     BufferBinding(
                         index=idx_val,
@@ -336,6 +396,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
                         address_space=addr_str,
                         access=access_str,
                         element_size=elem_size,
+                        uniform_reg=uniform_reg,
                     )
                 )
                 arg_kind = "threadgroup" if addr_str == "threadgroup" else "buffer"
@@ -500,8 +561,9 @@ def format_metadata(meta: PipelineMetadata) -> str:
         lines.append("  bindings:")
         for b in meta.bindings:
             sz_str = f" size={b.element_size}" if b.element_size is not None else ""
+            u_str = f" @ {b.uniform_reg}" if b.uniform_reg is not None else ""
             lines.append(
-                f"    [{b.index}] {b.address_space} {b.access} {b.type_name} {b.name}{sz_str}"
+                f"    [{b.index}] {b.address_space} {b.access} {b.type_name} {b.name}{sz_str}{u_str}"
             )
     if meta.reflection_args:
         attrs = [arg for arg in meta.reflection_args if arg.kind == "attribute"]
@@ -621,3 +683,54 @@ def preamble_to_dict(preamble: PreambleSummary) -> Dict[str, object]:
         "uniforms_written": list(preamble.uniforms_written),
         "instructions": inst_list,
     }
+
+
+def _parse_uniform_reg_index(token: str) -> Optional[int]:
+    if not token.startswith("u"):
+        return None
+    rest = token[1:]
+    if not rest.isdigit():
+        return None
+    return int(rest)
+
+
+def uniform_binding_labels(meta: PipelineMetadata) -> Dict[int, str]:
+    """Map 32-bit uniform register indices to human-readable buffer/constant parameter names.
+
+    Args:
+        meta: Extracted :class:`PipelineMetadata`.
+
+    Returns:
+        Mapping from 32-bit uniform register index ``uN`` to binding label
+        (e.g., ``{0: "in", 1: "in", 2: "out", 3: "out", 6: "count"}``).
+    """
+    labels: Dict[int, str] = {}
+    for binding in meta.bindings:
+        ureg = binding.uniform_reg
+        if ureg is None:
+            continue
+        base_name = binding.name if binding.name else f"buf{binding.index}"
+        if ":" in ureg:
+            parts = ureg.split(":", 1)
+            start = _parse_uniform_reg_index(parts[0])
+            end = _parse_uniform_reg_index(parts[1])
+            if start is not None and end is not None and end >= start:
+                for u_idx in range(start, end + 1):
+                    labels[u_idx] = base_name
+        elif ".." in ureg:
+            parts = ureg.split("..", 1)
+            start = _parse_uniform_reg_index(parts[0])
+            end = _parse_uniform_reg_index(parts[1])
+            if start is not None and end is not None and end >= start:
+                for u_idx in range(start, end + 1):
+                    offset = u_idx - start
+                    if offset == 0:
+                        labels[u_idx] = base_name
+                    else:
+                        labels[u_idx] = f"{base_name}[+{offset}]"
+        else:
+            start = _parse_uniform_reg_index(ureg)
+            if start is not None:
+                labels[start] = base_name
+    return labels
+

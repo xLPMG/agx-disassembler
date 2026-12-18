@@ -117,11 +117,13 @@ class Immediate:
         value: Integer or bit-pattern value of the immediate.
         width: Bit-width of the immediate encoding.
         is_float: True if the immediate represents a floating-point constant.
+        float_value: Decoded floating-point value when ``is_float`` is True and verified.
     """
 
     value: int
     width: int = 32
     is_float: bool = False
+    float_value: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.width <= 0:
@@ -129,18 +131,26 @@ class Immediate:
 
     def format(self) -> str:
         """Format this immediate as a concise literal string."""
+        if self.is_float and self.float_value is not None:
+            fval = self.float_value
+            if fval == int(fval) and abs(fval) < 1_000_000.0:
+                return f"{fval:.1f}"
+            return f"{fval:g}"
         if self.value < 0:
             return str(self.value)
         return f"{self.value:#x}"
 
     def to_dict(self) -> Dict[str, object]:
         """Return a JSON-serializable dictionary representation."""
-        return {
+        result: Dict[str, object] = {
             "value": self.value,
             "width": self.width,
             "is_float": self.is_float,
             "text": self.format(),
         }
+        if self.float_value is not None:
+            result["float_value"] = self.float_value
+        return result
 
 
 Operand = Union[Register, Immediate]

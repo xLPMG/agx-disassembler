@@ -4,12 +4,15 @@ import unittest
 
 from agx_disasm.macho import KernelBinary
 from agx_disasm.metadata import (
+    BufferBinding,
+    PipelineMetadata,
     decode_preamble,
     extract_metadata,
     format_metadata,
     format_preamble,
     metadata_to_dict,
     preamble_to_dict,
+    uniform_binding_labels,
 )
 
 
@@ -27,7 +30,7 @@ _TG_1024B_GPU_MD = bytes.fromhex(
     "02000000330000005000000001000000100000000c00140010000f00080004000c00000010000000"
     "01000000000000030800000000000000190000006167632e6d61696e2e636f6e7374616e745f7072"
     "6f6772616d0000001000000000000000000000000000000000000000000000000000000000000000"
-    "0000000000000000020000006c00000050000000020000002c0000001000000000000a000c000700"
+    "00000000020000006c00000050000000020000002c0000001000000000000a000c000700"
     "000008000a00000000000003040000000c0010000b0000000c0004000c0000000400000000000006"
     "040000000c0012000a0004000c000b000c0000000100000000000501020000000000060008000700"
     "0600000000000005"
@@ -112,8 +115,10 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(len(meta.bindings), 2)
         self.assertEqual(meta.bindings[0].name, "in0")
         self.assertEqual(meta.bindings[0].access, "read")
+        self.assertEqual(meta.bindings[0].uniform_reg, "u0:u1")
         self.assertEqual(meta.bindings[1].name, "out")
         self.assertEqual(meta.bindings[1].access, "read_write")
+        self.assertEqual(meta.bindings[1].uniform_reg, "u2:u3")
         self.assertEqual(
             [arg.name for arg in meta.reflection_args],
             ["in0", "out", "tgit", "tid"],
@@ -123,6 +128,9 @@ class MetadataTests(unittest.TestCase):
         text = format_metadata(meta)
         self.assertIn("gpr_count: 3", text)
         self.assertIn("threadgroup_memory_bytes: 1024", text)
+        self.assertIn("in0 size=4 @ u0:u1", text)
+        self.assertIn("out size=4 @ u2:u3", text)
+        self.assertEqual(uniform_binding_labels(meta), {0: "in0", 1: "in0", 2: "out", 3: "out"})
 
         meta_dict = metadata_to_dict(meta)
         self.assertEqual(meta_dict["threadgroup_memory_bytes"], 1024)
@@ -168,6 +176,41 @@ class MetadataTests(unittest.TestCase):
         self.assertIsNone(meta.gpr_count)
         self.assertEqual(meta.bindings, ())
         self.assertIsNone(decode_preamble(binary))
+
+    def test_uniform_binding_labels_ranges(self) -> None:
+        meta = PipelineMetadata(
+            kernel_name="k",
+            stage="compute",
+            entry_symbol="agc.main",
+            preamble_symbol="",
+            gpr_count=None,
+            uniform_reg_count=None,
+            threadgroup_memory_bytes=None,
+            spill_bytes=None,
+            max_total_threads_per_threadgroup=None,
+            has_barrier=None,
+            uses_dynamic_threadgroup_memory=None,
+            bindings=(
+                BufferBinding(0, "a", "float", "device", "read", 4, "u0:u1"),
+                BufferBinding(2, "count", "uint", "constant", "read", 4, "u6"),
+                BufferBinding(3, "params", "Params", "constant", "read", 12, "u8..u10"),
+            ),
+            reflection_args=(),
+            stats=(),
+            present_sections=(),
+            unverified_fields={},
+        )
+        self.assertEqual(
+            uniform_binding_labels(meta),
+            {
+                0: "a",
+                1: "a",
+                6: "count",
+                8: "params",
+                9: "params[+1]",
+                10: "params[+2]",
+            },
+        )
 
 
 if __name__ == "__main__":

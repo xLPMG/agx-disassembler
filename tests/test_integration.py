@@ -57,7 +57,7 @@ class IntegrationTests(unittest.TestCase):
 
     def test_verified_probe_families_decode_100_percent(self) -> None:
         selected = [
-            ("basic", BASIC_PROBES, ("sr_tid_x", "mov_imm32_high_regs_2", "fadd_rr", "ffma_rrr")),
+            ("basic", BASIC_PROBES, ("sr_tid_x", "sr_tgit_linear", "sr_dispatch_tptg", "mov_imm32_high_regs_2", "fadd_rr", "ffma_rrr", "fimm_values", "fimm_f16_values")),
             ("int_alu", INT_ALU_PROBES, ("iadd_u32_rr", "imad_u32", "shl_u32", "asr_i32", "and_u32")),
             ("control_flow", CF_PROBES, ("loop_dynamic_short", "loop_dynamic_long", "loop_nested", "barrier_tg")),
             ("mma", MMA_PROBES, ("tg_ld_f16", "sg_mma_f16_f32_acc", "sg_mma_diff_c", "coop_8", "mpp_matmul_f16_f32", "mpp_matmul_8_32_direct")),
@@ -196,6 +196,7 @@ kernel void kernel_beta(
             "custom_entry_name",
             "max_threads_256",
             "preamble_const_expr",
+            "buf_sparse_bindings",
         ):
             entry, source = METADATA_PROBES[name]
             kb = compile_msl(source, entry=entry, msl="4.0", name=name)
@@ -214,6 +215,11 @@ kernel void kernel_beta(
         self.assertGreater(metas["spill_large"].spill_bytes or 0, 0)
         self.assertEqual(metas["custom_entry_name"].kernel_name, "my_custom_kernel")
         self.assertEqual(metas["max_threads_256"].max_total_threads_per_threadgroup, 256)
+        sparse_map = {b.name: b.uniform_reg for b in metas["buf_sparse_bindings"].bindings}
+        self.assertEqual(
+            sparse_map,
+            {"a": "u0:u1", "b": "u2:u3", "out": "u4:u5", "alpha": "u8"},
+        )
 
         for pname in ("buf_with_const_u32", "preamble_const_expr"):
             pre = preambles[pname]

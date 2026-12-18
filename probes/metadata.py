@@ -318,4 +318,16 @@ kernel void probe(device const float* in0 [[buffer(0)]],
 }
 """,
     ),
+    "buf_sparse_bindings": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* a [[buffer(0)]],
+                  device const float* b [[buffer(3)]],
+                  device float* out [[buffer(5)]],
+                  constant float& alpha [[buffer(7)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = a[tid] * alpha + b[tid];
+}
+""",
+    ),
 }

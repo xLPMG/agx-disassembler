@@ -32,6 +32,10 @@ _SR_NAMES: Dict[int, str] = {
     0xA4: "tgit.x",
     0xA5: "tgit.y",
     0xA6: "tgit.z",
+    0xA7: "tgit_linear",
+    0xA8: "dispatch_tptg.x",
+    0xA9: "dispatch_tptg.y",
+    0xAA: "dispatch_tptg.z",
 }
 
 _DEVICE_MEM_LAYOUTS: Dict[int, Tuple[int, int]] = {
@@ -335,6 +339,28 @@ def _float_alu_length(data: bytes, offset: int) -> Optional[int]:
     return 6 + 2 * ext
 
 
+def _decode_fimm8(b1: int, b2: int, b4: int) -> Tuple[int, float]:
+    """Decode AGX E3M4 float immediate with src0 negate bit.
+
+    Provenance: probes.basic (fimm_values, fimm_f16_values) on applegpu_g15s:
+    - ``exp = (b1 >> 4) & 0x7`` (3-bit exponent, bias 3; 0 = subnormal ``mant / 64``)
+    - ``mant = (((b1 >> 1) & 0x7) << 1) | ((b4 >> 3) & 0x1)`` (4-bit mantissa)
+    - ``neg = (b2 & 0x08) != 0`` (src0 negate bit, verified for fadd/fmul f32/f16)
+    """
+    exp = (b1 >> 4) & 0x07
+    mant = (((b1 >> 1) & 0x07) << 1) | ((b4 >> 3) & 0x01)
+    if exp == 0:
+        mag = mant / 64.0
+    else:
+        mag = (1.0 + mant / 16.0) * (2.0 ** (exp - 3))
+    neg = (b2 & 0x08) != 0
+    fval = -mag if neg else mag
+    raw_code = (exp << 4) | mant
+    if neg:
+        raw_code |= 0x80
+    return (raw_code, fval)
+
+
 def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) -> DecodedOperands:
     inst_len = _float_alu_length(data, offset)
     if inst_len is None:
@@ -375,10 +401,10 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
     src0_is_special = (not is_ffma_8) and inst_len >= 6 and (raw[4] & 0x80) != 0
     if src0_is_special:
         if (b1 & 0x80) != 0:
-            imm_val = (b1 >> 1) & 0x7F
-            imm = Immediate(value=imm_val, width=7, is_float=True)
+            raw_code, fval = _decode_fimm8(b1, b2, raw[4])
+            imm = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
             imms.append(imm)
-            parts.append(f"fimm({imm.format()})")
+            parts.append(imm.format())
             op_name = f"{op_name}.imm"
         else:
             s0_hreg = b1 & 0x7E
@@ -1337,7 +1363,7 @@ G15S_OPCODES = (
         value=b"\x01",
         length=_float_alu_length,
         kind="alu",
-        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, f32_high_regs, conv_f16_f32) + probes.metadata (gpr_high)",
+        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, f32_high_regs, conv_f16_f32, fimm_values) + probes.metadata (gpr_high)",
         decode_operands=_decode_f32_alu_operands,
     ),
     OpcodeSpec(
@@ -1346,7 +1372,7 @@ G15S_OPCODES = (
         value=b"\x00",
         length=_float_alu_length,
         kind="alu",
-        provenance="probes.basic (f16_add_rr, f16_fma_rrr, f16_ops_diff) + probes.int_alu + probes.mma",
+        provenance="probes.basic (f16_add_rr, f16_fma_rrr, f16_ops_diff, fimm_f16_values) + probes.int_alu + probes.mma",
         decode_operands=_decode_f16_alu_operands,
     ),
     OpcodeSpec(

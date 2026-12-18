@@ -2,7 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from agx_disasm.decoder import DecodeResult, Instruction, format_instruction
 
@@ -220,7 +220,12 @@ def build_cfg(result: DecodeResult) -> CFG:
     return CFG(entry=entry, blocks=blocks, loops=loops)
 
 
-def format_cfg(cfg: CFG, show_hex: bool = True, loops_only: bool = False) -> str:
+def format_cfg(
+    cfg: CFG,
+    show_hex: bool = True,
+    loops_only: bool = False,
+    uniform_labels: Optional[Dict[int, str]] = None,
+) -> str:
     """Format a :class:`CFG` and its detected natural loops as readable text."""
     lines: List[str] = []
     block_to_loops: Dict[int, List[int]] = {}
@@ -256,5 +261,12 @@ def format_cfg(cfg: CFG, show_hex: bool = True, loops_only: bool = False) -> str
             f"preds=[{pred_str}], succs=[{succ_str}]{loop_note}):"
         )
         for inst in block.instructions:
-            lines.append("  " + format_instruction(inst, show_hex=show_hex))
+            lines.append(
+                "  "
+                + format_instruction(
+                    inst,
+                    show_hex=show_hex,
+                    uniform_labels=uniform_labels,
+                )
+            )
     return "\n".join(lines)

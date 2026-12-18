@@ -186,6 +186,22 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(result.instructions[1].reads, ())
         self.assertEqual(result.instructions[1].writes, ())
 
+    def test_format_instruction_annotates_uniform_labels(self) -> None:
+        from agx_disasm.decoder import Instruction, format_instruction
+        from agx_disasm.isa import reg_u
+
+        inst = Instruction(
+            offset=0x44,
+            raw=b"\x67\x10",
+            mnemonic="device_load",
+            operands="reg=r0, base=u0:u1, idx=r1",
+            kind="mem",
+            reads=(reg_u(0, width=64), reg_r(1)),
+            writes=(reg_r(0),),
+        )
+        line = format_instruction(inst, show_hex=False, uniform_labels={0: "in0", 1: "in0"})
+        self.assertTrue(line.endswith("; in0"), msg=line)
+
 
 if __name__ == "__main__":
     unittest.main()

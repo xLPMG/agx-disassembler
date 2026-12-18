@@ -14,7 +14,13 @@ from agx_disasm.dataflow import (
 )
 from agx_disasm.decoder import decode, format_disassembly
 from agx_disasm.macho import KernelBinary, extract_kernel, extract_kernels, list_kernels
-from agx_disasm.metadata import decode_preamble, extract_metadata, format_metadata, format_preamble
+from agx_disasm.metadata import (
+    decode_preamble,
+    extract_metadata,
+    format_metadata,
+    format_preamble,
+    uniform_binding_labels,
+)
 from agx_disasm.scoreboard import analyze_scoreboard, format_scoreboard
 
 
@@ -143,6 +149,8 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
 
     for idx, binary in enumerate(binaries):
         result = decode(binary)
+        meta = extract_metadata(binary)
+        u_labels = uniform_binding_labels(meta)
         if is_multi:
             label = binary.name if binary.name else f"kernel_{binary.kernel_index}"
             if idx > 0:
@@ -168,7 +176,14 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                 f"; source={binary.source_path} arch={binary.arch} coverage={result.coverage_pct:.1f}%"
             )
             if args.cfg or args.loops:
-                print(format_cfg(cfg, show_hex=show_hex, loops_only=args.loops and not args.cfg))
+                print(
+                    format_cfg(
+                        cfg,
+                        show_hex=show_hex,
+                        loops_only=args.loops and not args.cfg,
+                        uniform_labels=u_labels,
+                    )
+                )
             df = analyze_dataflow(cfg) if (args.dataflow or args.stalls) else None
             if args.dataflow and df is not None:
                 if args.cfg or args.loops:
@@ -185,7 +200,7 @@ def _cmd_disasm(args: argparse.Namespace) -> int:
                 if pre is not None:
                     print(format_preamble(pre, show_hex=show_hex))
                     print()
-            print(format_disassembly(result, show_hex=show_hex))
+            print(format_disassembly(result, show_hex=show_hex, uniform_labels=u_labels))
     return 0
 
 

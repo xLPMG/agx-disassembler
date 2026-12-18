@@ -605,4 +605,60 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "sr_tgit_linear": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  uint tgit [[thread_index_in_threadgroup]]) {
+    out[0] = tgit;
+}
+""",
+    ),
+    "sr_dispatch_tptg": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  uint3 v [[dispatch_threads_per_threadgroup]]) {
+    out[0] = v.x;
+    out[1] = v.y;
+    out[2] = v.z;
+}
+""",
+    ),
+    "fimm_values": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float x = in[tid];
+    out[tid + 0u] = x + 0.015625f;
+    out[tid + 1u] = x + 0.0625f;
+    out[tid + 2u] = x + 0.125f;
+    out[tid + 3u] = x + 0.5f;
+    out[tid + 4u] = x + 1.0f;
+    out[tid + 5u] = x + 1.0625f;
+    out[tid + 6u] = x + 1.5f;
+    out[tid + 7u] = x + 2.0f;
+    out[tid + 8u] = x + 3.0f;
+    out[tid + 9u] = x + 31.0f;
+    out[tid + 10u] = x + (-1.0f);
+    out[tid + 11u] = x * (-2.0f);
+}
+""",
+    ),
+    "fimm_f16_values": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* in [[buffer(0)]],
+                  device half* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half x = in[tid];
+    out[tid + 0u] = x + 0.5h;
+    out[tid + 1u] = x + 1.0h;
+    out[tid + 2u] = x + 1.5h;
+    out[tid + 3u] = x + (-2.0h);
+}
+""",
+    ),
 }

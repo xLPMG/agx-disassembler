@@ -60,6 +60,7 @@ from agx_disasm.metadata import (
     format_preamble,
     metadata_to_dict,
     preamble_to_dict,
+    uniform_binding_labels,
 )
 from agx_disasm.scoreboard import (
     AsyncDependency,
@@ -144,4 +145,5 @@ __all__ = [
     "reg_u",
     "scoreboard_to_dict",
     "to_json_dict",
+    "uniform_binding_labels",
 ]

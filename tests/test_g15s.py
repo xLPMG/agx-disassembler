@@ -452,6 +452,61 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[12].operands, "r4l, 0x1, b18")
         self.assertIsNone(insts[13].branch_target)
 
+    def test_fimm_and_extra_special_registers(self) -> None:
+        stream = (
+            "0981140188c0"  # fadd32.imm r0, 0.015625, r0
+            "0985140180c0"  # fadd32.imm r0, 0.0625, r0
+            "0989140180c0"  # fadd32.imm r0, 0.125, r0
+            "09a1140180c0"  # fadd32.imm r0, 0.5, r0
+            "09b1140180c0"  # fadd32.imm r0, 1.0, r0
+            "09b1140188c0"  # fadd32.imm r0, 1.0625, r0
+            "09b9140180c0"  # fadd32.imm r0, 1.5, r0
+            "09c1140180c0"  # fadd32.imm r0, 2.0, r0
+            "09c9140180c0"  # fadd32.imm r0, 3.0, r0
+            "09ff140188c0"  # fadd32.imm r0, 31.0, r0
+            "09b11c0180c0"  # fadd32.imm r0, -1.0, r0
+            "09c11d0180c0"  # fmul32.imm r0, -2.0, r0
+            "10b01c0280c0"  # fadd16.imm r1l, -1.0, r1l
+            "04a71006"  # get_sr r0l, tgit_linear
+            "04a81006"  # get_sr r0l, dispatch_tptg.x
+            "14a91006"  # get_sr r1l, dispatch_tptg.y
+            "24aa1006"  # get_sr r2l, dispatch_tptg.z
+            "0e000000"  # stop
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        expected_fvals = [
+            0.015625,
+            0.0625,
+            0.125,
+            0.5,
+            1.0,
+            1.0625,
+            1.5,
+            2.0,
+            3.0,
+            31.0,
+            -1.0,
+            -2.0,
+            -1.0,
+        ]
+        for idx, expected in enumerate(expected_fvals):
+            self.assertEqual(len(insts[idx].immediates), 1)
+            imm = insts[idx].immediates[0]
+            self.assertTrue(imm.is_float)
+            self.assertEqual(imm.float_value, expected)
+            self.assertNotIn("fimm(", insts[idx].operands)
+        self.assertEqual(insts[4].operands, "fadd32.imm r0, 1.0, r0")
+        self.assertEqual(insts[9].operands, "fadd32.imm r0, 31.0, r0")
+        self.assertEqual(insts[10].operands, "fadd32.imm r0, -1.0, r0")
+        self.assertEqual(insts[11].operands, "fmul32.imm r0, -2.0, r0")
+        self.assertEqual(insts[12].operands, "fadd16.imm r1l, -1.0, r1l")
+        self.assertEqual(insts[13].operands, "r0l, tgit_linear")
+        self.assertEqual(insts[14].operands, "r0l, dispatch_tptg.x")
+        self.assertEqual(insts[15].operands, "r1l, dispatch_tptg.y")
+        self.assertEqual(insts[16].operands, "r2l, dispatch_tptg.z")
+
 
 if __name__ == "__main__":
     unittest.main()
