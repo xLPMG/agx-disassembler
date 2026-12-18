@@ -2,6 +2,8 @@
 
 `agx-disasm` disassembles compiled Apple Silicon GPU (AGX3) compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses. It currently targets `applegpu_g15s` (M3 Pro) and `applegpu_g16s` (M4 Max) in pure Python 3.10+ with no third-party dependencies.
 
+Browse the generated [ISA reference (`docs/isa.md`)](docs/isa.md) for every verified opcode rule, inferred bitfield layout, example encoding, provenance, and known gap.
+
 ## Quick start
 
 Build the native `.metal` -> `MTLBinaryArchive` compiler wrapper (`build/archive`) and set up `.venv/`:
@@ -67,10 +69,11 @@ Helper scripts in `scripts/`:
 - `diff_probes.py` — aligned byte/bit diff between two compiled probes
 - `diff_arches.py` — compile and compare probes across local and remote (`--remote <host>`) Apple GPUs
 - `coverage.py` — report decode coverage and top unknown prefixes across a directory of `.archive` files
+- `gen_isa_docs.py` — regenerate the ISA reference [`docs/isa.md`](docs/isa.md) offline from the ISA rules and committed probe bytes (`--check` verifies it is current; `--collect` recompiles all probes on a Metal host)
 
 ## How it works and limitations
 
-Apple does not publish the AGX3 instruction set or the binary archive metadata schema. Every opcode rule, operand bitfield, FlatBuffers metadata field, and wait bit here was isolated by compiling differential Metal probes (`probes/`) and diffing the resulting binaries; prior art (`dougallj/applegpu`, Mesa Asahi, `go-macos/metallib`) informed naming and overall structure.
+Apple does not publish the AGX3 instruction set or the binary archive metadata schema. Every opcode rule, operand bitfield, FlatBuffers metadata field, and wait bit here was isolated by compiling differential Metal probes (`probes/`) and diffing the resulting binaries; [`docs/isa.md`](docs/isa.md) is a generated human-readable reference of every rule with bit patterns, automatically inferred operand field layouts, probe-derived example encodings, provenance, and known unknowns. Prior art (`dougallj/applegpu`, Mesa Asahi, `go-macos/metallib`) informed naming and overall structure.
 
 Limitations:
 
@@ -88,7 +91,7 @@ Limitations:
 ./scripts/check.sh
 ```
 
-The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
+The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
 
 ## License
 

@@ -8,6 +8,7 @@ from agx_disasm.isa.base import (
     Immediate,
     IsaProfile,
     OpcodeSpec,
+    Operand,
     Register,
     SyncInfo,
     extract_bits,
@@ -161,11 +162,13 @@ def _decode_get_sr_operands(data: bytes, offset: int) -> DecodedOperands:
         text=f"{dst.format()}, {sr.format()}",
         reads=(sr,),
         writes=(dst,),
+        fields=(("dst", dst), ("src", sr)),
     )
 
 
 def _decode_op06_operands(data: bytes, offset: int) -> DecodedOperands:
-    return DecodedOperands(text=f"mask={data[offset + 1]:#04x}")
+    mask = data[offset + 1]
+    return DecodedOperands(text=f"mask={mask:#04x}", fields=(("mask", Immediate(value=mask, width=8)),))
 
 
 def _decode_mov_imm8_operands(data: bytes, offset: int) -> DecodedOperands:
@@ -178,6 +181,7 @@ def _decode_mov_imm8_operands(data: bytes, offset: int) -> DecodedOperands:
         text=f"{dst.format()}, {imm.format()}",
         writes=(dst,),
         immediates=(imm,),
+        fields=(("dst", dst), ("imm", imm)),
     )
 
 
@@ -197,14 +201,22 @@ def _decode_mov_imm32_operands(data: bytes, offset: int) -> DecodedOperands:
     imm = Immediate(value=imm_val, width=32)
     text = f"{dst.format()}, {imm.format()}"
     # Flags seen in MPP kernels (probes.mpp_large); semantics unverified, so keep them explicit.
-    if extract_bits(raw, 18, 1) != 0:
+    b18 = extract_bits(raw, 18, 1)
+    b19 = extract_bits(raw, 19, 1)
+    if b18 != 0:
         text += ", b18"
-    if extract_bits(raw, 19, 1) != 0:
+    if b19 != 0:
         text += ", b19"
     return DecodedOperands(
         text=text,
         writes=(dst,),
         immediates=(imm,),
+        fields=(
+            ("dst", dst),
+            ("imm", imm),
+            ("b18", Immediate(value=b18, width=1)),
+            ("b19", Immediate(value=b19, width=1)),
+        ),
     )
 
 
@@ -219,6 +231,7 @@ def _decode_zext_u16_operands(data: bytes, offset: int) -> DecodedOperands:
         text=f"{dst.format()}, {src.format()}",
         reads=(src,),
         writes=(dst,),
+        fields=(("dst", dst), ("src", src)),
     )
 
 
@@ -234,6 +247,7 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
             text=f"{dst.format()}, 0x0",
             writes=(dst,),
             immediates=(imm,),
+            fields=(("dst", dst), ("src", imm)),
         )
     if (raw[2] & 0x01) != 0:
         width = 32 if is_32 else 16
@@ -243,6 +257,7 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
                 text=f"{dst.format()}, {src.format()}",
                 reads=(src,),
                 writes=(dst,),
+                fields=(("dst", dst), ("src", src)),
             )
         if raw[3] == 0x00 and src_raw < 0x80:
             src = reg_from_half("r", src_raw, width=width)
@@ -250,10 +265,16 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
                 text=f"{dst.format()}, {src.format()}",
                 reads=(src,),
                 writes=(dst,),
+                fields=(("dst", dst), ("src", src)),
             )
     return DecodedOperands(
         text=f"{dst.format()}, src={src_raw:#x} ctrl={ctrl:#x}",
         writes=(dst,),
+        fields=(
+            ("dst", dst),
+            ("src", Immediate(value=src_raw, width=8)),
+            ("ctrl", Immediate(value=ctrl, width=16)),
+        ),
     )
 
 
@@ -283,6 +304,7 @@ def _decode_mem_operands(data: bytes, offset: int, is_tg: bool, is_store: bool) 
         reads.append(base_reg)
         reads.append(idx_reg)
         idx_text = idx_reg.format()
+        idx_field: Operand = idx_reg
     else:
         base_is_gpr = (raw[9] & 0x04) != 0
         if base_is_gpr:
@@ -295,14 +317,17 @@ def _decode_mem_operands(data: bytes, offset: int, is_tg: bool, is_store: bool) 
             idx_reg = reg_r(raw[5] & 0x7F, width=32)
             reads.append(idx_reg)
             idx_text = idx_reg.format()
+            idx_field = idx_reg
         else:
             idx_text = f"imm({raw[5]:#x})"
+            idx_field = Immediate(value=raw[5], width=8)
 
     domain: AsyncDomain = "" if is_store else ("threadgroup" if is_tg else "device")
     return DecodedOperands(
         text=f"reg={data_reg.format()}, base={base_reg.format()}, idx={idx_text}",
         reads=tuple(reads),
         writes=tuple(writes),
+        fields=(("data", data_reg), ("base", base_reg), ("idx", idx_field)),
         sync=_ext_sync(raw, is_async_producer=not is_store, async_domain=domain),
     )
 
@@ -396,6 +421,7 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
     reads: List[Register] = []
     imms: List[Immediate] = []
     parts: List[str] = [dst.format()]
+    fields: List[Tuple[str, Operand]] = [("dst", dst)]
 
     is_ffma_8 = inst_len == 8 and (b2 & 0x03) == 2
     src0_is_special = (not is_ffma_8) and inst_len >= 6 and (raw[4] & 0x80) != 0
@@ -405,6 +431,7 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
             imm = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
             imms.append(imm)
             parts.append(imm.format())
+            fields.append(("a", imm))
             op_name = f"{op_name}.imm"
         else:
             s0_hreg = b1 & 0x7E
@@ -412,18 +439,21 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
             s0 = reg_from_half("u", s0_hreg, width=s0_w)
             reads.append(s0)
             parts.append(s0.format())
+            fields.append(("a", s0))
     else:
         s0_hreg = b1 & 0x7E
         s0_w = 32 if (b1 & 0x01) != 0 else 16
         s0 = reg_from_half("r", s0_hreg, width=s0_w)
         reads.append(s0)
         parts.append(s0.format())
+        fields.append(("a", s0))
 
     s1_hreg = b3 & 0x7E
     s1_w = 32 if (b3 & 0x01) != 0 else 16
     s1 = reg_from_half("r", s1_hreg, width=s1_w)
     reads.append(s1)
     parts.append(s1.format())
+    fields.append(("b", s1))
 
     if is_ffma_8:
         s2_hreg = raw[5] & 0x7E
@@ -431,6 +461,7 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
         s2 = reg_from_half("r", s2_hreg, width=s2_w)
         reads.append(s2)
         parts.append(s2.format())
+        fields.append(("c", s2))
 
     return DecodedOperands(
         text=f"{op_name} " + ", ".join(parts),
@@ -439,6 +470,7 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
         immediates=tuple(imms),
         op=op_name,
         sync=_float_alu_sync(raw),
+        fields=tuple(fields),
     )
 
 
@@ -488,6 +520,7 @@ def _decode_iadd_operands(data: bytes, offset: int) -> DecodedOperands:
         imms.append(imm)
         reads.append(s1)
         s0_txt, s1_txt = imm.format(), s1.format()
+    a_field: Operand = imms[0] if imms else reads[0]
 
     return DecodedOperands(
         text=f"{op_name} {dst.format()}, {s0_txt}, {s1_txt}",
@@ -496,6 +529,7 @@ def _decode_iadd_operands(data: bytes, offset: int) -> DecodedOperands:
         immediates=tuple(imms),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", a_field), ("b", s1)),
     )
 
 
@@ -509,12 +543,14 @@ def _decode_imad_operands(data: bytes, offset: int) -> DecodedOperands:
     s0 = reg_from_half("r" if s0_is_gpr else "u", s0_val, width=dst_w)
     s1 = reg_from_half("r", s1_val, width=dst_w)
     reads: List[Register] = [s0, s1]
+    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0), ("b", s1)]
     has_addend_gpr = (raw[10] & 0x20) != 0
     has_addend_u = (not has_addend_gpr) and (raw[7] & 0xF8) != 0
     if has_addend_gpr or has_addend_u:
         s2_val = extract_bits(raw, 59, 7)
         s2 = reg_from_half("r" if has_addend_gpr else "u", s2_val, width=dst_w)
         reads.append(s2)
+        fields.append(("c", s2))
         op_name = "imad"
         text = f"imad {dst.format()}, {s0.format()}, {s1.format()}, {s2.format()}"
     else:
@@ -526,6 +562,7 @@ def _decode_imad_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(dst,),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=tuple(fields),
     )
 
 
@@ -541,15 +578,19 @@ def _decode_shift_extr_operands(data: bytes, offset: int) -> DecodedOperands:
         s1 = reg_from_half("r", s1_val, width=dst_w)
         reads.append(s1)
         s1_txt = s1.format()
+        b_field: Operand = s1
     else:
         imm = Immediate(value=s1_val, width=7)
         imms.append(imm)
         s1_txt = imm.format()
+        b_field = imm
+    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0), ("b", b_field)]
 
     if (raw[10] & 0xF0) != 0:
         op_name = "bfe"
         w_imm = Immediate(value=(raw[10] >> 4) & 0x0F, width=4)
         imms.append(w_imm)
+        fields.append(("width", w_imm))
         text = f"bfe {dst.format()}, {s0.format()}, {s1_txt}, {w_imm.format()}"
     elif (raw[0] & 0x80) == 0:
         op_name = "shl"
@@ -568,6 +609,7 @@ def _decode_shift_extr_operands(data: bytes, offset: int) -> DecodedOperands:
         immediates=tuple(imms),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=tuple(fields),
     )
 
 
@@ -594,10 +636,12 @@ def _decode_asr_operands(data: bytes, offset: int) -> DecodedOperands:
         s1 = reg_from_half("r", s1_val, width=32)
         reads.append(s1)
         s1_txt = s1.format()
+        b_field: Operand = s1
     else:
         imm = Immediate(value=s1_val, width=7)
         imms.append(imm)
         s1_txt = imm.format()
+        b_field = imm
     return DecodedOperands(
         text=f"{dst.format()}, {s0.format()}, {s1_txt}",
         reads=tuple(reads),
@@ -605,6 +649,7 @@ def _decode_asr_operands(data: bytes, offset: int) -> DecodedOperands:
         immediates=tuple(imms),
         op="asr",
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", s0), ("b", b_field)),
     )
 
 
@@ -643,6 +688,7 @@ def _decode_conv_27_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(dst,),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", s0)),
     )
 
 
@@ -664,6 +710,7 @@ def _decode_bitop_unary_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(dst,),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", s0)),
     )
 
 
@@ -688,6 +735,7 @@ def _decode_bitop4_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(s0, s1),
         writes=(dst,),
         op=op_name,
+        fields=(("dst", dst), ("a", s0), ("b", s1)),
     )
 
 
@@ -714,20 +762,24 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
 
     reads: List[Register] = [s0]
     imms: List[Immediate] = []
+    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0)]
     if lut == 0x3:
         text = f"not {dst.format()}, {s0.format()}"
     elif (raw[4] & 0x10) != 0:
         imm_val = (raw[3] & 0x7F) | ((raw[2] & 0x10) << 3)
         imm = Immediate(value=imm_val, width=8)
         imms.append(imm)
+        fields.append(("b", imm))
         text = f"{op_name} {dst.format()}, {s0.format()}, {imm.format()}"
     elif (raw[5] & 0x02) != 0:
         s1 = reg_from_half("u", raw[3] & 0x7E, width=w)
         reads.append(s1)
+        fields.append(("b", s1))
         text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
     else:
         s1 = reg_from_half("r", raw[3] & 0x7E, width=w)
         reads.append(s1)
+        fields.append(("b", s1))
         text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
 
     return DecodedOperands(
@@ -737,6 +789,7 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
         immediates=tuple(imms),
         op=op_name,
         sync=_bitop_sync(raw),
+        fields=tuple(fields),
     )
 
 
@@ -781,6 +834,7 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
         s0 = reg_from_half("r", b1 & 0x7E, width=32)
         reads.append(s0)
         s0_txt = s0.format()
+    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0)]
 
     if inst_len == 6:
         sub = raw[4] & 0x0F
@@ -789,20 +843,24 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
             imm = Immediate(value=b3 & 0x7F, width=7)
             imms.append(imm)
             s1_txt = imm.format()
+            fields.append(("b", imm))
         elif (raw[5] & 0x02) != 0:
             s1 = reg_from_half("u", b3 & 0x7E, width=32)
             reads.append(s1)
             s1_txt = s1.format()
+            fields.append(("b", s1))
         else:
             s1 = reg_from_half("r", b3 & 0x7E, width=32)
             reads.append(s1)
             s1_txt = s1.format()
+            fields.append(("b", s1))
         return DecodedOperands(
             text=f"{op_name} {dst.format()}, {s0_txt}, {s1_txt}",
             reads=tuple(reads),
             writes=(dst,),
             immediates=tuple(imms),
             op=op_name,
+            fields=tuple(fields),
         )
 
     if (b3 & 0x80) != 0 and (raw[4] & 0x0F) in (0x01, 0x04, 0x05, 0x06, 0x07, 0x02):
@@ -811,28 +869,34 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
             imm1 = Immediate(value=b3 & 0x7F, width=7)
             imms.append(imm1)
             s1_txt = imm1.format()
+            fields.append(("b", imm1))
         else:
             s1 = reg_from_half("r", b3 & 0x7E, width=32)
             reads.append(s1)
             s1_txt = s1.format()
+            fields.append(("b", s1))
     elif (raw[7] & 0x02) != 0 and (b3 & 0x80) == 0 and (b3 & 0x01) != 0 and (raw[4] & 0x0F) == 0x07:
         s1 = reg_from_half("u", b3 & 0x7E, width=32)
         reads.append(s1)
         s1_txt = s1.format()
+        fields.append(("b", s1))
     else:
         s1 = reg_from_half("r", b3 & 0x7E, width=32)
         reads.append(s1)
         s1_txt = s1.format()
+        fields.append(("b", s1))
 
     b5 = raw[5]
     if (b5 & 0x80) != 0 and (raw[4] & 0x20) != 0:
         imm2 = Immediate(value=b5 & 0x7F, width=7)
         imms.append(imm2)
         s2_txt = imm2.format()
+        fields.append(("c", imm2))
     else:
         s2 = reg_from_half("r", b5 & 0x7E, width=32)
         reads.append(s2)
         s2_txt = s2.format()
+        fields.append(("c", s2))
 
     if inst_len == 8:
         reads.append(dst)
@@ -841,6 +905,7 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
             reads=tuple(reads),
             writes=(dst,),
             immediates=tuple(imms),
+            fields=tuple(fields),
         )
 
     b9 = raw[9]
@@ -848,20 +913,24 @@ def _decode_icmpsel_operands(data: bytes, offset: int) -> DecodedOperands:
         imm3 = Immediate(value=b9 & 0x7F, width=7)
         imms.append(imm3)
         s3_txt = imm3.format()
+        fields.append(("d", imm3))
     elif (raw[8] & 0x20) != 0 and b9 < 0x80 and (b9 & 0x01) == 0 and (raw[7] & 0x02) != 0 and s0_is_u:
         s3 = reg_from_half("u", b9, width=32)
         reads.append(s3)
         s3_txt = s3.format()
+        fields.append(("d", s3))
     else:
         s3 = reg_from_half("r", b9 & 0x7E, width=32)
         reads.append(s3)
         s3_txt = s3.format()
+        fields.append(("d", s3))
 
     return DecodedOperands(
         text=f"{dst.format()}, {s0_txt}, {s1_txt}, {s2_txt}, {s3_txt}",
         reads=tuple(reads),
         writes=(dst,),
         immediates=tuple(imms),
+        fields=tuple(fields),
     )
 
 
@@ -947,27 +1016,26 @@ def _decode_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
         if is_float_op and (b3 & 0x01) != 0:
             # Float inline immediate (only 0.0f observed as b3=0x81 so far); keep raw.
             imm = Immediate(value=b3 & 0x7F, width=7)
-            imms.append(imm)
-            s1_txt = imm.format()
         elif unverified_uni_bool:
             imm = Immediate(value=b3 & 0x7F, width=7)
-            imms.append(imm)
-            s1_txt = imm.format()
         else:
             imm_val = s1_lsb | (b3 & 0x7E) | ((b2 & 0x10) << 3)
             imm = Immediate(value=imm_val, width=8)
-            imms.append(imm)
-            s1_txt = imm.format()
+        imms.append(imm)
+        s1_txt = imm.format()
+        b_field: Operand = imm
     elif s1_file_flag:
         s1_half = (b3 & 0x7E) | s1_lsb
         s1 = reg_from_half("u", s1_half, width=32 if s1_is_32 else 16)
         reads.append(s1)
         s1_txt = s1.format()
+        b_field = s1
     else:
         s1_half = (b3 & 0x7E) | s1_lsb
         s1 = reg_from_half("r", s1_half, width=32 if s1_is_32 else 16)
         reads.append(s1)
         s1_txt = s1.format()
+        b_field = s1
 
     if op_name is not None:
         text = f"{op_name} p0, {s0.format()}, {s1_txt}"
@@ -980,6 +1048,7 @@ def _decode_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(),
         immediates=tuple(imms),
         op=op_name if op_name is not None else "",
+        fields=(("a", s0), ("b", b_field)),
     )
 
 
@@ -998,12 +1067,19 @@ def _decode_jmp_exec_operands(data: bytes, offset: int) -> DecodedOperands:
         text=f"rel={rel:+d}",
         immediates=(imm,),
         sync=_ext_sync(raw),
+        fields=(("rel", imm),),
     )
 
 
 def _decode_exec_ctrl_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 10]
-    return DecodedOperands(text=f"ctrl={raw[2]:#04x} raw={raw[3:9].hex()}")
+    return DecodedOperands(
+        text=f"ctrl={raw[2]:#04x} raw={raw[3:9].hex()}",
+        fields=(
+            ("ctrl", Immediate(value=raw[2], width=8)),
+            ("raw", Immediate(value=extract_bits(raw, 24, 48), width=48)),
+        ),
+    )
 
 
 def _decode_pop_exec_operands(data: bytes, offset: int) -> DecodedOperands:
@@ -1013,6 +1089,7 @@ def _decode_pop_exec_operands(data: bytes, offset: int) -> DecodedOperands:
     return DecodedOperands(
         text=f"n={n}",
         immediates=(imm,),
+        fields=(("n", imm),),
         sync=SyncInfo(
             wait_mask=1 if (raw[2] & 0x02) != 0 else 0,
             wait_count=1 if (raw[2] & 0x02) != 0 else None,
@@ -1030,6 +1107,7 @@ def _decode_barrier_operands(data: bytes, offset: int) -> DecodedOperands:
         text=f"flags={flags:#x}",
         immediates=(imm,),
         sync=_barrier_sync(raw),
+        fields=(("flags", imm),),
     )
 
 
@@ -1050,9 +1128,12 @@ def _decode_exec_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
             op_name = "while"
         elif mode == 0x22:
             op_name = "while.not"
+    ctrl_field: Tuple[Tuple[str, Operand], ...] = (("ctrl", Immediate(value=ctrl, width=24)),)
     if op_name is not None:
-        return DecodedOperands(text=f"{op_name} ctrl={ctrl:#x}", op=op_name, sync=_ext_sync(raw))
-    return DecodedOperands(text=f"ctrl={ctrl:#x}", sync=_ext_sync(raw))
+        return DecodedOperands(
+            text=f"{op_name} ctrl={ctrl:#x}", op=op_name, sync=_ext_sync(raw), fields=ctrl_field
+        )
+    return DecodedOperands(text=f"ctrl={ctrl:#x}", sync=_ext_sync(raw), fields=ctrl_field)
 
 
 def _decode_mma_operands(data: bytes, offset: int) -> DecodedOperands:
@@ -1074,6 +1155,7 @@ def _decode_mma_operands(data: bytes, offset: int) -> DecodedOperands:
     src_a = reg_from_half("r", src_a_hreg, width=in_w, count=2)
     src_b = reg_from_half("r", src_b_hreg, width=in_w, count=2)
     reads: List[Register] = [src_a, src_b]
+    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", src_a), ("b", src_b)]
 
     if acc:
         if is_f32_out:
@@ -1089,6 +1171,7 @@ def _decode_mma_operands(data: bytes, offset: int) -> DecodedOperands:
         else:
             src_c = reg_from_half("r", raw[7], width=16, count=2)
         reads.append(src_c)
+        fields.append(("c", src_c))
         op_name = f"acc.{out_ty}"
         text = f"{op_name} {dst.format()}, a={src_a.format()}, b={src_b.format()}, c={src_c.format()}"
     else:
@@ -1101,6 +1184,7 @@ def _decode_mma_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(dst,),
         op=op_name,
         sync=_ext_sync(raw, is_async_producer=True, async_domain="mma"),
+        fields=tuple(fields),
     )
 
 
@@ -1115,6 +1199,7 @@ def _decode_alu17_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(src0,),
         writes=(dst,),
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", src0), ("ctrl", Immediate(value=ctrl, width=(inst_len - 6) * 8))),
     )
 
 
@@ -1144,6 +1229,7 @@ def _decode_sfu_operands(data: bytes, offset: int) -> DecodedOperands:
         writes=(dst,),
         op=op_name,
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", s0)),
     )
 
 
@@ -1157,6 +1243,7 @@ def _decode_simd_shuffle_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(s0,),
         writes=(dst,),
         sync=_ext_sync(raw),
+        fields=(("dst", dst), ("a", s0), ("ctrl", Immediate(value=ctrl, width=32))),
     )
 
 
@@ -1170,6 +1257,12 @@ def _decode_simd_reduce_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(s0,),
         writes=(dst,),
         sync=_ext_sync(raw),
+        fields=(
+            ("dst", dst),
+            ("a", s0),
+            ("sub", Immediate(value=raw[1], width=8)),
+            ("ctrl", Immediate(value=ctrl, width=16)),
+        ),
     )
 
 
@@ -1184,6 +1277,7 @@ def _decode_device_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(val_reg, base_reg),
         writes=(),
         sync=_ext_sync(raw, is_async_producer=True, async_domain="atomic"),
+        fields=(("val", val_reg), ("base", base_reg), ("ctrl", Immediate(value=ctrl, width=72))),
     )
 
 
@@ -1198,6 +1292,12 @@ def _decode_tg_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
         reads=(val_reg, base_reg, idx_reg),
         writes=(val_reg,),
         sync=_ext_sync(raw, is_async_producer=True, async_domain="atomic"),
+        fields=(
+            ("val", val_reg),
+            ("base", base_reg),
+            ("idx", idx_reg),
+            ("ctrl", Immediate(value=ctrl, width=48)),
+        ),
     )
 
 
@@ -1208,6 +1308,7 @@ def _decode_atomic_wait_operands(data: bytes, offset: int) -> DecodedOperands:
     return DecodedOperands(
         text=f"{dst.format()}, ctrl={ctrl:#x}",
         writes=(dst,),
+        fields=(("dst", dst), ("ctrl", Immediate(value=ctrl, width=40))),
         sync=SyncInfo(
             wait_mask=1,
             wait_count=1,
@@ -1241,6 +1342,7 @@ def _decode_local_mem_operands(data: bytes, offset: int, is_store: bool) -> Deco
         writes=writes,
         immediates=(slot,),
         sync=_ext_sync(raw, is_async_producer=not is_store, async_domain="" if is_store else "local"),
+        fields=(("data", data_reg), ("idx", idx_reg), ("slot", slot)),
     )
 
 

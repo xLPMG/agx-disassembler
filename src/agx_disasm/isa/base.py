@@ -231,6 +231,10 @@ class DecodedOperands:
         immediates: Ordered tuple of immediate values decoded from the instruction.
         op: Optional sub-operation mnemonic (e.g. ``"fadd32"``, ``"iadd"``).
         sync: Optional structured scoreboard/barrier metadata.
+        fields: Labelled decoded fields ``(label, operand)`` in assembly order (e.g.
+            ``("dst", r0)``, ``("a", r1)``, ``("b", 0x7)``, ``("ctrl", 0x...)``). Sources are
+            labelled ``a``/``b``/``c``/``d`` by position; raw unverified control values are
+            included as :class:`Immediate`. Used to document operand bitfields.
     """
 
     text: str
@@ -239,6 +243,16 @@ class DecodedOperands:
     immediates: Tuple[Immediate, ...] = ()
     op: str = ""
     sync: Optional[SyncInfo] = None
+    fields: Tuple[Tuple[str, Operand], ...] = ()
+
+    def __post_init__(self) -> None:
+        seen = set()
+        for label, _ in self.fields:
+            if not label:
+                raise ValueError("DecodedOperands field labels must be non-empty")
+            if label in seen:
+                raise ValueError(f"Duplicate DecodedOperands field label {label!r}")
+            seen.add(label)
 
 
 def reg_r(
