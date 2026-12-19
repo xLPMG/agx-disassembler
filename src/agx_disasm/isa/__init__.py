@@ -22,11 +22,15 @@ from agx_disasm.isa.base import (
     reg_sr,
     reg_u,
 )
+from agx_disasm.isa.g15d import G15D_ISA
+from agx_disasm.isa.g15g import G15G_ISA
 from agx_disasm.isa.g15s import G15S_ISA
 from agx_disasm.isa.g16g import G16G_ISA
 from agx_disasm.isa.g16s import G16S_ISA
 
 _ISA_REGISTRY: Dict[str, IsaProfile] = {
+    G15D_ISA.arch: G15D_ISA,
+    G15G_ISA.arch: G15G_ISA,
     G15S_ISA.arch: G15S_ISA,
     G16G_ISA.arch: G16G_ISA,
     G16S_ISA.arch: G16S_ISA,
@@ -56,6 +60,8 @@ __all__ = [
     "AsyncDomain",
     "BarrierScope",
     "DecodedOperands",
+    "G15D_ISA",
+    "G15G_ISA",
     "G15S_ISA",
     "G16G_ISA",
     "G16S_ISA",

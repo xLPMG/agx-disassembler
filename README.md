@@ -1,8 +1,30 @@
 # agx-disassembler
 
-`agx-disasm` disassembles compiled Apple Silicon GPU (AGX3) compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses. It currently targets `applegpu_g15s` (M3 Pro), `applegpu_g16g` (M4), and `applegpu_g16s` (M4 Max) in pure Python 3.10+ with no third-party dependencies.
+`agx-disasm` disassembles compiled Apple Silicon GPU (AGX3) compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses in pure Python 3.10+ with no third-party dependencies.
 
 Browse the generated [ISA reference (`docs/isa.md`)](docs/isa.md) for every verified opcode rule, inferred bitfield layout, example encoding, provenance, and known gap.
+
+## Supported devices
+
+`agx-disasm` decodes the native `applegpu_*` slice that Metal compiles for the GPU, so support depends on the slice, not the exact chip.
+
+- **Verified (hardware):** the slice is registered and every `probes/` kernel (including MPP) compiled on that hardware decodes 100%.
+- **Supported (unverified on hardware):** the slice is registered, but has not been tested on that specific Mac. Either it is expected to share a hardware-verified slice (Metal's toolchain defines no separate Max slice), or its non-MPP probes (332/332) were verified offline via `scripts/cross_compile.py` (`metal-tt`).
+- **Not supported:** the slice is not registered, so `agx-disasm` rejects it.
+
+| Chip | Metal slice | GPU family | Status |
+| --- | --- | --- | --- |
+| M1, M1 Pro, M1 Max, M1 Ultra | `applegpu_g13*` | Apple7 | Not supported |
+| M2, M2 Pro, M2 Max, M2 Ultra | `applegpu_g14*` | Apple8 | Not supported |
+| M3 | `applegpu_g15g` | Apple9 | Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
+| M3 Pro | `applegpu_g15s` | Apple9 | Verified (hardware; reference profile) |
+| M3 Max | `applegpu_g15s` | Apple9 | Supported (unverified on hardware; shares `g15s`) |
+| M3 Ultra | `applegpu_g15d` | Apple9 | Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
+| M4 | `applegpu_g16g` | Apple9 | Verified (hardware) |
+| M4 Pro | `applegpu_g16s` | Apple9 | Supported (unverified on hardware; shares `g16s`) |
+| M4 Max | `applegpu_g16s` | Apple9 | Verified (hardware) |
+| M5 family | `applegpu_g17*` | Apple10 | Not supported |
+| A-series (iPhone, iPad) | `applegpu_g*p` | Various | Not supported |
 
 ## Quick start
 
@@ -67,7 +89,8 @@ Helper scripts in `scripts/`:
 
 - `probe.py` — compile and inspect a single `.metal` file, inline snippet, or `probes/` entry
 - `diff_probes.py` — aligned byte/bit diff between two compiled probes
-- `diff_arches.py` — compile and compare probes across local and remote (`--remote <host>`) Apple GPUs
+- `diff_arches.py` — compile and compare probes across local and remote (`--remote <host>`) Apple GPUs, or compare two prebuilt directories (`--dirs`)
+- `cross_compile.py` — cross-compile probes or `.metal` files offline for any `applegpu_*` slice via `Metal.xctoolchain` (`metal-tt`), ready for `diff_arches.py --dirs` or `coverage.py`
 - `coverage.py` — report decode coverage and top unknown prefixes across a directory of `.archive` files
 - `gen_isa_docs.py` — regenerate the ISA reference [`docs/isa.md`](docs/isa.md) offline from the ISA rules and committed probe bytes (`--check` verifies it is current; `--collect` recompiles all probes on a Metal host)
 
@@ -79,7 +102,7 @@ Limitations:
 
 - **Compute and matrix/MPP only.** Graphics, raster, texture, and raytracing opcodes are out of scope.
 - **Not a decompiler.** Outputs assembly, CFG/loops, liveness, and stall summaries rather than reconstructed MSL.
-- **Limited GPU slice table.** Only `applegpu_g15s`, `applegpu_g16g`, and `applegpu_g16s` are registered in `src/agx_disasm/macho.py`; other Apple GPU subtypes need their Mach-O subtype added and verified.
+- **Limited GPU slice table.** Only the Apple9 (`applegpu_g15g`, `applegpu_g15s`, `applegpu_g15d`, `applegpu_g16g`, `applegpu_g16s`) slices are registered in `src/agx_disasm/macho.py` (see [Supported devices](#supported-devices)); other Apple GPU generations (`g13*`, `g14*`, `g17*`) need their Mach-O subtypes and ISA differences verified.
 - **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`) instead of being guessed.
 - **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing. Any wait, including slot-specific `wait` instructions and read-back `mov` waits, currently drains every in-flight producer; per-slot draining via the decoded `producer_slot`/`wait_slots` is not implemented yet.
 - **No AIR bitcode disassembly.** AIR-only `.metallib` files without a compiled `applegpu_*` slice raise an error listing the functions inside.
@@ -91,7 +114,7 @@ Limitations:
 ./scripts/check.sh
 ```
 
-The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
+The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
 
 ## License
 

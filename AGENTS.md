@@ -7,7 +7,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/macho.py`: `MTLBinaryArchive`, `.metallib` (`MTLB`), fat slice, and nested 64-bit Mach-O (`__compute`/`__text`, `LC_SYMTAB`, metadata sections) extraction.
 - `src/agx_disasm/flatbuffers.py`: Minimal stdlib read-only FlatBuffers table/vtable reader with strict bounds checks.
 - `src/agx_disasm/metadata.py`: Pipeline metadata (`__GPU_METADATA`, `__GPU_LD_MD`, `__GPU_STATS_MD`, `__reflection`, `__descriptor`) and `_agc.main.constant_program` preamble decoding.
-- `src/agx_disasm/isa/{base,g15s,g16g,g16s}.py`: `OpcodeSpec`/`IsaProfile` model, `applegpu_g15s` rules, and `applegpu_g16g`/`applegpu_g16s` profiles layered via `derive_profile(...)`.
+- `src/agx_disasm/isa/{base,g15s,g15g,g15d,g16g,g16s}.py`: `OpcodeSpec`/`IsaProfile` model, `applegpu_g15s` rules, and `applegpu_g15g`/`applegpu_g15d`/`applegpu_g16g`/`applegpu_g16s` profiles layered via `derive_profile(...)`.
 - `src/agx_disasm/decoder.py`: Linear instruction decode, unknown-span coalescing, and branch-target boundary validation.
 - `src/agx_disasm/cfg.py`: Basic blocks, dominators, and natural loop detection.
 - `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
@@ -19,7 +19,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, `--svg`, `--out`, and direct `.metal` compilation via `build/archive`).
 - `tools/archive.mm`: Native Metal compiler wrapper producing `MTLBinaryArchive` files.
 - `probes/`: Differential probe families exporting `PROBES: Dict[str, Tuple[str, str]]`.
-- `scripts/`: Setup, test, probe inspection, bit-diff, cross-arch diff, and coverage scripts.
+- `scripts/`: Setup, test, probe inspection, bit-diff, offline cross-compilation (`cross_compile.py`), cross-arch diff, and coverage scripts.
 - `docs/`: Generated `isa.md` reference and its probe-byte corpus `data/isa_probes.json` (never edit `isa.md` by hand).
 - `examples/`: Sample `.metal` inputs, outputs, and Python/shell usage scripts.
 - `tests/`: `unittest` suite (offline unit tests + GPU-dependent integration checks).
@@ -38,7 +38,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 
 - **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
 - **Never run `xcrun metal` without `--no-cache` or inside a sandbox** (can cache broken stubs in `/var/folders/.../T/xcrun_db`). `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
-- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
+- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
 
 ## Commands
 
@@ -56,6 +56,10 @@ Run from the repository root:
 
 # Aligned byte/bit diff between probes
 ./scripts/diff_probes.py --family probes.smoke --names add_const_1,add_const_2
+
+# Cross-compile probes offline for any applegpu_* slice via MetalToolchain (metal-tt)
+./scripts/cross_compile.py --list-archs
+./scripts/cross_compile.py --arch applegpu_g15g --all-families --skip-mpp --out /tmp/g15g
 
 # Cross-generation diff against a remote Mac over SSH (or --dirs DIR_A DIR_B)
 ./scripts/diff_arches.py --all-families --remote <host> --quiet --show-diff

@@ -180,6 +180,41 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(meta.bindings, ())
         self.assertIsNone(decode_preamble(binary))
 
+    def test_handles_zero_length_metadata_sections(self) -> None:
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=_TG_1024B_PREAMBLE + bytes.fromhex("0e000000"),
+            main_offset=64,
+            symbols={"_agc.main.constant_program": 0, "_agc.main": 64},
+            sha256="empty-stats",
+            source_path="offline.metallib",
+            name="probe",
+            metadata_sections={
+                "__GPU_METADATA": _TG_1024B_GPU_MD,
+                "__GPU_LD_MD": _TG_1024B_LD_MD,
+                "__GPU_STATS_MD": b"",
+                "__reflection": b"",
+                "__descriptor": b"",
+            },
+        )
+        meta = extract_metadata(binary)
+        self.assertEqual(meta.gpr_count, 3)
+        self.assertEqual(meta.stats, ())
+        self.assertEqual(meta.bindings, ())
+        self.assertIn("__GPU_STATS_MD", meta.present_sections)
+
+        bad = KernelBinary(
+            arch="applegpu_g15s",
+            text=bytes.fromhex("0e000000"),
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="bad-stats",
+            source_path="broken.archive",
+            metadata_sections={"__GPU_STATS_MD": b"\x01\x02"},
+        )
+        with self.assertRaises(ValueError):
+            extract_metadata(bad)
+
     def test_uniform_binding_labels_ranges(self) -> None:
         meta = PipelineMetadata(
             kernel_name="k",

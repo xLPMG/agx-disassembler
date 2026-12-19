@@ -355,6 +355,39 @@ class MachoTests(unittest.TestCase):
             self.assertEqual(kernel.arch, "applegpu_g16s")
             self.assertEqual(kernel.name, "solo")
 
+    def test_g15g_and_g15d_slices_resolve_without_lipo(self) -> None:
+        # CPU subtypes 0x113 (applegpu_g15g / M3) and 0xB3 (applegpu_g15d / M3 Ultra)
+        # observed from offline metal-tt native Mach-O outputs.
+        inner = _build_synthetic_macho(
+            sections={
+                "__text": bytes.fromhex("0c2a0e000000"),
+                "__GPU_LD_MD": _build_synthetic_ld_md("solo"),
+            },
+            symbols=[("_agc.main", 1, 0)],
+        )
+        for subtype, expected_arch in ((0x113, "applegpu_g15g"), (0xB3, "applegpu_g15d")):
+            outer = _build_synthetic_macho(
+                sections={"__compute": inner},
+                symbols=[],
+                cputype=CPU_TYPE_APPLEGPU,
+                cpusubtype=subtype,
+            )
+            archive = _build_fat_container([(CPU_TYPE_APPLEGPU, subtype, outer)])
+            with tempfile.TemporaryDirectory() as tmp:
+                fat_path = Path(tmp) / f"{expected_arch}.archive"
+                fat_path.write_bytes(archive)
+                thin_path = Path(tmp) / f"{expected_arch}.thin.archive"
+                thin_path.write_bytes(outer)
+                with mock.patch(
+                    "agx_disasm.macho.find_metal_lipo",
+                    side_effect=AssertionError(f"{expected_arch} slice must not need metal-lipo"),
+                ):
+                    fat_kernel = extract_kernel(fat_path)
+                    thin_kernel = extract_kernel(thin_path)
+                self.assertEqual(fat_kernel.arch, expected_arch)
+                self.assertEqual(thin_kernel.arch, expected_arch)
+                self.assertEqual(fat_kernel.name, "solo")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -286,7 +286,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
     unverified_fields: Dict[str, Dict[str, int]] = {}
     buf_uniform_map: Dict[int, str] = {}
 
-    if "__GPU_METADATA" in sections:
+    if "__GPU_METADATA" in sections and sections["__GPU_METADATA"]:
         gm_root = FlatBuffer(sections["__GPU_METADATA"]).root_table()
         gm_f0 = gm_root.read_table(0)
         if gm_f0 is not None:
@@ -319,7 +319,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             if entry_val is not None:
                 entry_symbol = entry_val
 
-    if "__GPU_LD_MD" in sections:
+    if "__GPU_LD_MD" in sections and sections["__GPU_LD_MD"]:
         ld_root = FlatBuffer(sections["__GPU_LD_MD"]).root_table()
         ld_f0 = ld_root.read_table(0)
         if ld_f0 is not None:
@@ -346,7 +346,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             if unv_ld3:
                 unverified_fields["__GPU_LD_MD.f3"] = unv_ld3
 
-    if "__descriptor" in sections:
+    if "__descriptor" in sections and sections["__descriptor"]:
         desc_fb = FlatBuffer(sections["__descriptor"])
         desc_root = desc_fb.root_table()
         desc_f3 = desc_root.read_table(3)
@@ -355,7 +355,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             if kname_desc is not None:
                 kernel_name = kname_desc
 
-    if "__reflection" in sections:
+    if "__reflection" in sections and sections["__reflection"]:
         refl_root = FlatBuffer(sections["__reflection"]).root_table()
         entries = refl_root.read_vector_tables(1)
         for item in entries:
@@ -428,7 +428,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
         if uses_dynamic_tg is None:
             uses_dynamic_tg = False
 
-    if "__GPU_STATS_MD" in sections:
+    if "__GPU_STATS_MD" in sections and sections["__GPU_STATS_MD"]:
         st_root = FlatBuffer(sections["__GPU_STATS_MD"]).root_table()
         total_stat = st_root.read_u64(0)
         if total_stat is not None:

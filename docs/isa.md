@@ -4420,6 +4420,18 @@ None: every probe kernel decodes completely.
 
 ## Derived architectures
 
+### applegpu_g15g
+
+Inherits all 47 applegpu_g15s rules unchanged, with no architecture-specific overrides.
+
+Provenance: scripts/cross\_compile.py --arch applegpu\_g15g --all-families --skip-mpp + scripts/diff\_arches.py --dirs: all 332 non-MPP probes.\* kernels decode 100% (80,584 bytes, 0 invalid branch targets, 0 preamble unknowns) on applegpu\_g15g (M3), using the same opcode encodings as applegpu\_g15s with additional wait + 3x nop sequences and minor register-allocation differences; MPP probes and on-device M3 builds are not yet verified
+
+### applegpu_g15d
+
+Inherits all 47 applegpu_g15s rules unchanged, with no architecture-specific overrides.
+
+Provenance: scripts/cross\_compile.py --arch applegpu\_g15d --all-families --skip-mpp + scripts/diff\_arches.py --dirs: all 332 non-MPP probes.\* kernels are byte-identical to applegpu\_g15s (71,650 bytes, 100% decode, 0 invalid branch targets, 0 preamble unknowns, identical verified metadata) on applegpu\_g15d (M3 Ultra); MPP probes and on-device M3 Ultra builds are not yet verified
+
 ### applegpu_g16g
 
 Inherits all 47 applegpu_g15s rules unchanged, with no architecture-specific overrides.
