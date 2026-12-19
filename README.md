@@ -10,23 +10,23 @@ Browse the generated [ISA reference (`docs/isa.md`)](docs/isa.md) for every veri
 
 Support is determined by the native `applegpu_*` slice that Metal compiles for the GPU, not the exact chip:
 
-- **Verified (hardware):** the slice is registered and every `probes/` kernel (including MPP) compiled on that hardware decodes 100%.
-- **Supported (unverified on hardware):** the slice is registered, but has not been tested on that specific Mac. Either it is expected to share a hardware-verified slice (Metal's toolchain defines no separate Max slice), or its non-MPP probes (332/332) were verified offline via `scripts/cross_compile.py` (`metal-tt`).
-- **Not supported:** the slice is not registered, so `agx-disasm` rejects it.
-
 | Chip | Metal slice | GPU family | Status |
 | --- | --- | --- | --- |
-| M1, M1 Pro, M1 Max, M1 Ultra | `applegpu_g13*` | Apple7 | Not supported |
-| M2, M2 Pro, M2 Max, M2 Ultra | `applegpu_g14*` | Apple8 | Not supported |
-| M3 | `applegpu_g15g` | Apple9 | Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
-| M3 Pro | `applegpu_g15s` | Apple9 | Verified (hardware; reference profile) |
-| M3 Max | `applegpu_g15s` | Apple9 | Supported (unverified on hardware; shares `g15s`) |
-| M3 Ultra | `applegpu_g15d` | Apple9 | Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
-| M4 | `applegpu_g16g` | Apple9 | Verified (hardware) |
-| M4 Pro | `applegpu_g16s` | Apple9 | Supported (unverified on hardware; shares `g16s`) |
-| M4 Max | `applegpu_g16s` | Apple9 | Verified (hardware) |
-| M5 family | `applegpu_g17*` | Apple10 | Not supported |
-| A-series (iPhone, iPad) | `applegpu_g*p` | Various | Not supported |
+| M1, M1 Pro, M1 Max, M1 Ultra | `applegpu_g13*` | Apple7 | ❌ Not supported |
+| M2, M2 Pro, M2 Max, M2 Ultra | `applegpu_g14*` | Apple8 | ❌ Not supported |
+| M3 | `applegpu_g15g` | Apple9 | 🟡 Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
+| M3 Pro | `applegpu_g15s` | Apple9 | ✅ Verified (hardware; reference profile) |
+| M3 Max | `applegpu_g15s` | Apple9 | 🟡 Supported (unverified on hardware; shares `g15s`) |
+| M3 Ultra | `applegpu_g15d` | Apple9 | 🟡 Supported (unverified on hardware; non-MPP verified via `metal-tt`) |
+| M4 | `applegpu_g16g` | Apple9 | ✅ Verified (hardware) |
+| M4 Pro | `applegpu_g16s` | Apple9 | 🟡 Supported (unverified on hardware; shares `g16s`) |
+| M4 Max | `applegpu_g16s` | Apple9 | ✅ Verified (hardware) |
+| M5 family | `applegpu_g17*` | Apple10 | ❌ Not supported |
+| A-series (iPhone, iPad) | `applegpu_g*p` | Various | ❌ Not supported |
+
+- ✅ **Verified (hardware):** the slice is registered and every `probes/` kernel (including MPP) compiled on that hardware decodes 100%.
+- 🟡 **Supported (unverified on hardware):** the slice is registered, but has not been tested on that specific Mac. Either it is expected to share a hardware-verified slice (Metal's toolchain defines no separate Max slice), or its non-MPP probes (332/332) were verified offline via `scripts/cross_compile.py` (`metal-tt`).
+- ❌ **Not supported:** the slice is not registered, so `agx-disasm` rejects it.
 
 ## Quick start
 
