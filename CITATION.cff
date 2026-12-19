@@ -9,6 +9,7 @@ authors:
     orcid: "https://orcid.org/0009-0004-2787-7280"
     affiliation: "Friedrich Schiller University Jena"
 repository-code: "https://github.com/xLPMG/agx-disassembler"
+doi: "10.5281/zenodo.25418150"
 license: MIT
 version: "0.1.0"
 date-released: "2026-12-19"

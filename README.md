@@ -1,5 +1,7 @@
 # agx-disassembler
 
+[![DOI](https://zenodo.org/badge/github/1501992925.svg)](https://doi.org/10.5281/zenodo.25418150)
+
 `agx-disasm` disassembles compiled Apple9 (M3 and M4 family, AGX3) GPU compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses in pure Python 3.10+ with no third-party dependencies.
 
 Browse the generated [ISA reference (`docs/isa.md`)](https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md) for every verified opcode rule, inferred bitfield layout, example encoding, provenance, and known gap.
