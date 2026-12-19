@@ -78,6 +78,10 @@ _K0_64X32 = """kernel void probe(device half* A [[buffer(0)]],
 
 PROBES: Dict[str, Tuple[str, str]] = {
     "mm128x64_sg4_f32": ("probe", _HEADER + _TILE_128X64.replace("ELEM", "float")),
+    "mm64x128_sg4_f32": (
+        "probe",
+        _HEADER + _TILE_128X64.replace("128, 64", "64, 128").replace("ELEM", "float"),
+    ),
     "mm128x64_sg4_f16": ("probe", _HEADER + _TILE_128X64.replace("ELEM", "half")),
     "mm128x64_sg4_bf16": ("probe", _HEADER + _TILE_128X64.replace("ELEM", "bfloat")),
     "coop_64x128_sg4_f16": ("probe", _HEADER + _COOP_64X128),

@@ -2,7 +2,7 @@
 
 Self-contained examples showing Metal Shading Language (`.metal`) inputs, compiled `applegpu_g15s` (M3 Pro) outputs, CLI usage, and Python API usage.
 
-> **Note:** Checked-in `.txt`, `.dot`, `.svg`, and `.json` outputs were captured from real `MTLBinaryArchive` builds on `applegpu_g15s` (M3 Pro). Exact register allocation or scheduling can vary slightly across macOS/Metal toolchain versions or on M4 (`applegpu_g16s`). Compiled `.archive` binaries are gitignored and not committed.
+> **Note:** Checked-in `.txt`, `.dot`, `.svg`, and `.json` outputs were captured from real `MTLBinaryArchive` builds on `applegpu_g15s` (M3 Pro). Exact register allocation or scheduling can vary slightly across macOS/Metal toolchain versions or on M4/M4 Max (`applegpu_g16g`/`applegpu_g16s`). Compiled `.archive` binaries are gitignored and not committed.
 
 ## Quickstart
 

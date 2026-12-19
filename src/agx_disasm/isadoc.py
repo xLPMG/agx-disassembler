@@ -653,7 +653,7 @@ def _derived_overrides(profile: IsaProfile, base: IsaProfile) -> List[OpcodeSpec
 def render_isa_markdown(
     kernels: Sequence[ProbeKernel],
     base_arch: str = "applegpu_g15s",
-    derived_arches: Sequence[str] = ("applegpu_g16s",),
+    derived_arches: Sequence[str] = ("applegpu_g16g", "applegpu_g16s"),
     generator: str = "scripts/gen_isa_docs.py",
     corpus_path: str = "docs/data/isa_probes.json",
 ) -> str:

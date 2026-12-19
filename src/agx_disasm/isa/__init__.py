@@ -23,10 +23,12 @@ from agx_disasm.isa.base import (
     reg_u,
 )
 from agx_disasm.isa.g15s import G15S_ISA
+from agx_disasm.isa.g16g import G16G_ISA
 from agx_disasm.isa.g16s import G16S_ISA
 
 _ISA_REGISTRY: Dict[str, IsaProfile] = {
     G15S_ISA.arch: G15S_ISA,
+    G16G_ISA.arch: G16G_ISA,
     G16S_ISA.arch: G16S_ISA,
 }
 
@@ -55,6 +57,7 @@ __all__ = [
     "BarrierScope",
     "DecodedOperands",
     "G15S_ISA",
+    "G16G_ISA",
     "G16S_ISA",
     "HalfPart",
     "Immediate",

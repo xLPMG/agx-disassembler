@@ -299,6 +299,34 @@ class MachoTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extract_kernel(p, kernel=9)
 
+    def test_g16g_fat_slice_resolves_without_lipo(self) -> None:
+        # CPU subtype 0x193 observed in the fat header of archives compiled on a base M4.
+        inner = _build_synthetic_macho(
+            sections={
+                "__text": bytes.fromhex("0c2a0e000000"),
+                "__GPU_LD_MD": _build_synthetic_ld_md("solo"),
+            },
+            symbols=[("_agc.main", 1, 0)],
+        )
+        outer = _build_synthetic_macho(
+            sections={"__compute": inner},
+            symbols=[],
+            cputype=CPU_TYPE_APPLEGPU,
+            cpusubtype=0x193,
+        )
+        archive = _build_fat_container([(CPU_TYPE_APPLEGPU, 0x193, outer)])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "m4_base.archive"
+            p.write_bytes(archive)
+            with mock.patch(
+                "agx_disasm.macho.find_metal_lipo",
+                side_effect=AssertionError("g16g slice must not need metal-lipo"),
+            ):
+                kernel = extract_kernel(p)
+            self.assertEqual(kernel.arch, "applegpu_g16g")
+            self.assertEqual(kernel.name, "solo")
+
     def test_g16s_fat_slice_resolves_without_lipo(self) -> None:
         # CPU subtype 0x1D3 observed in the fat header of archives compiled on an M4 Max.
         inner = _build_synthetic_macho(

@@ -1555,6 +1555,15 @@ G15S_OPCODES = (
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
+        name="mov",
+        mask=b"\x0f\x80\x02\x07",
+        value=b"\x04\x80\x00\x00",
+        length=_get_sr_length,
+        kind="alu",
+        provenance="probes.mpp_large (mm64x128_sg4_f32: 04800400 r0l, 848c1820 r8l, 44800800 r4l; mm128x64_sg4_f32 on applegpu_g16g: 0480152000000010 r0l; 16-bit dst with byte 3 & 7 == 0, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
+        decode_operands=_decode_mov_gpr_operands,
+    ),
+    OpcodeSpec(
         name="mov_imm32",
         mask=b"\x07\x80\x13",
         value=b"\x04\x80\x02",

@@ -7,7 +7,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/macho.py`: `MTLBinaryArchive`, `.metallib` (`MTLB`), fat slice, and nested 64-bit Mach-O (`__compute`/`__text`, `LC_SYMTAB`, metadata sections) extraction.
 - `src/agx_disasm/flatbuffers.py`: Minimal stdlib read-only FlatBuffers table/vtable reader with strict bounds checks.
 - `src/agx_disasm/metadata.py`: Pipeline metadata (`__GPU_METADATA`, `__GPU_LD_MD`, `__GPU_STATS_MD`, `__reflection`, `__descriptor`) and `_agc.main.constant_program` preamble decoding.
-- `src/agx_disasm/isa/{base,g15s,g16s}.py`: `OpcodeSpec`/`IsaProfile` model, `applegpu_g15s` rules, and `applegpu_g16s` profile layered via `derive_profile(...)`.
+- `src/agx_disasm/isa/{base,g15s,g16g,g16s}.py`: `OpcodeSpec`/`IsaProfile` model, `applegpu_g15s` rules, and `applegpu_g16g`/`applegpu_g16s` profiles layered via `derive_profile(...)`.
 - `src/agx_disasm/decoder.py`: Linear instruction decode, unknown-span coalescing, and branch-target boundary validation.
 - `src/agx_disasm/cfg.py`: Basic blocks, dominators, and natural loop detection.
 - `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
@@ -38,7 +38,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 
 - **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
 - **Never run `xcrun metal` without `--no-cache` or inside a sandbox** (can cache broken stubs in `/var/folders/.../T/xcrun_db`). `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
-- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
+- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
 
 ## Commands
 

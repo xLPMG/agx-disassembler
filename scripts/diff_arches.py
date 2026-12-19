@@ -3,7 +3,7 @@
 
 Side A is always the local GPU (``build/archive``). Side B is compiled on ``--remote HOST`` over
 SSH (needs only Xcode Command Line Tools there: ``/usr/bin/clang++`` + Metal.framework), so a
-single run compares e.g. ``applegpu_g15s`` (M3) with ``applegpu_g16s`` (M4). Alternatively,
+single run compares e.g. ``applegpu_g15s`` (M3) with ``applegpu_g16g``/``applegpu_g16s`` (M4/M4 Max). Alternatively,
 ``--dirs DIR_A DIR_B`` compares two directories of precompiled archives paired by file name.
 
 For every pair the script reports byte identity of ``_agc.main``, decode coverage and invalid

@@ -24,6 +24,7 @@ MTLB_MAGIC = b"MTLB"
 CPU_TYPE_AIR64 = 0x01000017
 CPU_TYPE_APPLEGPU = 0x01000013
 _APPLEGPU_SUBTYPES: Dict[int, str] = {
+    0x00000193: "applegpu_g16g",
     0x000001A3: "applegpu_g15s",
     0x000001D3: "applegpu_g16s",
 }

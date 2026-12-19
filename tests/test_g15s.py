@@ -561,6 +561,33 @@ class G15sIsaTests(unittest.TestCase):
         self.assertIsNone(insts[6].sync)
         self.assertIsNone(insts[7].sync)
 
+    def test_mov_gpr_16bit_byte3_zero(self) -> None:
+        # Byte-3 & 7 == 0 16-bit GPR mov forms from probes.mpp_large (mm64x128_sg4_f32 on g15s
+        # and mm128x64_sg4_f32 on g16g).
+        stream = (
+            "04800400"  # mov r0l, r64l (4B)
+            "848c1820"  # mov r8l, r70l (4B)
+            "44800800"  # mov r4l, r64l (4B)
+            "0480152000000010"  # mov r0l, r64l (8B, unverified bit 60)
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual(
+            [(inst.mnemonic, len(inst.raw), inst.operands) for inst in insts],
+            [
+                ("mov", 4, "r0l, r64l"),
+                ("mov", 4, "r8l, r70l"),
+                ("mov", 4, "r4l, r64l"),
+                ("mov", 8, "r0l, r64l"),
+                ("stop", 4, ""),
+            ],
+        )
+        self.assertIsNone(insts[0].sync)
+        assert insts[3].sync is not None
+        self.assertEqual(insts[3].sync.unverified_bits, 0x1000)
+
     def test_atomic_return_register_zeroing_forms(self) -> None:
         # probes.atomics: 32-bit zero-form mov bit 25 and register constant-zero bitop bit 37
         # target r(N+64); constant-zero bitop omits dummy source reads.
