@@ -1,5 +1,8 @@
 """Apple GPU (AGX3) compute and MPP disassembler and CFG/loop analyzer."""
 
+# Only change the version here. Read automatically by pyproject.toml.
+__version__ = "0.1.0"
+
 from agx_disasm.cfg import BasicBlock, CFG, EdgeCondition, Loop, build_cfg, format_cfg
 from agx_disasm.dataflow import (
     BlockLiveness,
@@ -30,6 +33,8 @@ from agx_disasm.isa import (
     AsyncDomain,
     BarrierScope,
     DecodedOperands,
+    G15D_ISA,
+    G15G_ISA,
     G15S_ISA,
     G16G_ISA,
     G16S_ISA,
@@ -126,6 +131,8 @@ __all__ = [
     "DiffGranularity",
     "EdgeCondition",
     "FlatBuffer",
+    "G15D_ISA",
+    "G15G_ISA",
     "G15S_ISA",
     "G16G_ISA",
     "G16S_ISA",

@@ -40,6 +40,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         return buf.getvalue()
 
+    def _run_cli_error(self, argv: list[str]) -> str:
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            rc = cli.main(argv)
+        self.assertEqual(rc, 1)
+        message = stderr_buf.getvalue()
+        self.assertTrue(message.startswith("agx-disasm: error: "), message)
+        self.assertNotIn("Traceback", message)
+        return message
+
     def test_disasm_dataflow_output(self) -> None:
         out = self._run_cli(["disasm", "--dataflow", "dummy.archive"], self._mock_binary())
         self.assertIn("insts=3 coverage=100.0%", out)
@@ -165,10 +175,9 @@ class CliTests(unittest.TestCase):
                 kernel_index=1,
             )
             with patch("agx_disasm.cli.extract_kernels", return_value=(k0, k1)):
-                with self.assertRaises(ValueError):
-                    cli.main(
-                        ["disasm", "--all-kernels", "--svg", "--out", str(svg_path), "multi.archive"]
-                    )
+                self._run_cli_error(
+                    ["disasm", "--all-kernels", "--svg", "--out", str(svg_path), "multi.archive"]
+                )
 
         # Mutual exclusivity of --svg with --dot / --json / --summary
         stderr_buf = io.StringIO()
@@ -388,6 +397,7 @@ class CliTests(unittest.TestCase):
             out_path: Path,
             entries: list[str] | None = None,
             msl: str = "4.0",
+            compiler: str | None = None,
         ) -> Path:
             temp_paths_seen.append(Path(out_path))
             Path(out_path).write_bytes(b"placeholder")
@@ -415,6 +425,7 @@ class CliTests(unittest.TestCase):
         _, kwargs = mock_comp.call_args
         self.assertIsNone(kwargs["entries"])
         self.assertEqual(kwargs["msl"], "4.0")
+        self.assertIsNone(kwargs["compiler"])
         self.assertEqual(mock_list.call_count, 1)
         # Temporary directory and archive must be cleaned up after the command returns.
         self.assertFalse(temp_paths_seen[0].exists())
@@ -424,18 +435,39 @@ class CliTests(unittest.TestCase):
             with patch("agx_disasm.cli.extract_kernel", return_value=mock_bin):
                 with contextlib.redirect_stdout(buf_info):
                     rc = cli.main(
-                        ["info", "--entry", "k_a", "--entry", "k_b", "--msl", "3.2", "dir/demo.metal"]
+                        [
+                            "info",
+                            "--entry",
+                            "k_a",
+                            "--entry",
+                            "k_b",
+                            "--msl",
+                            "3.2",
+                            "--compiler",
+                            "/opt/agx/archive",
+                            "dir/demo.metal",
+                        ]
                     )
         self.assertEqual(rc, 0)
         _, kwargs = mock_comp.call_args
         self.assertEqual(kwargs["entries"], ["k_a", "k_b"])
         self.assertEqual(kwargs["msl"], "3.2")
+        self.assertEqual(kwargs["compiler"], "/opt/agx/archive")
         self.assertIn("source: dir/demo.metal", buf_info.getvalue())
         self.assertFalse(temp_paths_seen[1].exists())
 
-        with self.assertRaises(ValueError) as ctx:
-            cli.main(["info", "--entry", "probe", "already_compiled.archive"])
-        self.assertIn("--entry is only supported for .metal", str(ctx.exception))
+        message = self._run_cli_error(["info", "--entry", "probe", "already_compiled.archive"])
+        self.assertIn("--entry is only supported for .metal", message)
+
+        # A missing compiler is reported with the --compiler hint instead of a traceback.
+        with tempfile.TemporaryDirectory() as tmp:
+            metal_file = Path(tmp) / "demo.metal"
+            metal_file.write_text("kernel void k() {}\n", encoding="utf-8")
+            message = self._run_cli_error(
+                ["info", "--compiler", str(Path(tmp) / "missing_archive"), str(metal_file)]
+            )
+        self.assertIn("missing_archive", message)
+        self.assertIn("not executable", message)
 
     def test_compile_metal_archive_command_and_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -562,6 +594,7 @@ class CliTests(unittest.TestCase):
             out_path: Path,
             entries: list[str] | None = None,
             msl: str = "4.0",
+            compiler: str | None = None,
         ) -> Path:
             Path(out_path).write_bytes(b"placeholder")
             return Path(out_path)
@@ -579,6 +612,8 @@ class CliTests(unittest.TestCase):
                             "k_b",
                             "--msl",
                             "3.2",
+                            "--compiler",
+                            "/opt/agx/archive",
                             "--json",
                             "a.metal",
                             "b.metal",
@@ -589,6 +624,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(mock_comp.call_args_list[0].kwargs["entries"], ["k_a"])
         self.assertEqual(mock_comp.call_args_list[1].kwargs["entries"], ["k_b"])
         self.assertEqual(mock_comp.call_args_list[0].kwargs["msl"], "3.2")
+        self.assertEqual(mock_comp.call_args_list[0].kwargs["compiler"], "/opt/agx/archive")
+        self.assertEqual(mock_comp.call_args_list[1].kwargs["compiler"], "/opt/agx/archive")
         payload = json.loads(buf_json.getvalue())
         self.assertEqual(payload["a"]["source_path"], "a.metal")
         self.assertEqual(payload["b"]["source_path"], "b.metal")
@@ -713,8 +750,7 @@ class CliTests(unittest.TestCase):
 
             empty_dir = tmp_dir / "empty"
             empty_dir.mkdir()
-            with self.assertRaises(ValueError):
-                cli.main(["stats", "--table", str(empty_dir)])
+            self._run_cli_error(["stats", "--table", str(empty_dir)])
 
         # Mutual exclusivity of --table, --csv, --json
         stderr_buf = io.StringIO()
@@ -727,8 +763,8 @@ class CliTests(unittest.TestCase):
                     cli.main(bad_argv)
             self.assertEqual(ctx.exception.code, 2)
 
-        with self.assertRaises(ValueError):
-            cli.main(["stats", "--top", "0", "counts.archive"])
+        message = self._run_cli_error(["stats", "--top", "0", "counts.archive"])
+        self.assertIn("--top must be a positive integer", message)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Check tag matches package and citation versions
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          PYTHONPATH=src python - <<'EOF'
+          import datetime
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          import agx_disasm
+
+          tag = os.environ["TAG"]
+          expected = "v" + agx_disasm.__version__
+          cff_text = Path("CITATION.cff").read_text(encoding="utf-8")
+          version_match = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', cff_text, re.MULTILINE)
+          date_match = re.search(r'^date-released:\s*"?([^"\s]+)"?\s*$', cff_text, re.MULTILINE)
+
+          errors = []
+          if tag != expected:
+              errors.append(f"tag {tag!r} does not match agx_disasm.__version__ (expected {expected!r})")
+          if version_match is None:
+              errors.append("CITATION.cff has no 'version' field")
+          elif "v" + version_match.group(1) != expected:
+              errors.append(f"CITATION.cff version {version_match.group(1)!r} does not match {expected!r}")
+          for message in errors:
+              print(f"::error::{message}")
+          if errors:
+              sys.exit(1)
+
+          today = datetime.date.today().isoformat()
+          if date_match is None or date_match.group(1) != today:
+              print(f"::warning::CITATION.cff date-released is not today ({today})")
+          print(f"Releasing {tag}")
+          EOF
+
+      - name: Run offline tests
+        run: ./scripts/check.sh
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Smoke-test installed wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/smoke/bin/agx-disasm" --version
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag

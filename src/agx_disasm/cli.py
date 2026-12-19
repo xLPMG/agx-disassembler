@@ -11,6 +11,7 @@ import sys
 import tempfile
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
+from agx_disasm import __version__
 from agx_disasm.cfg import CFG, build_cfg, format_cfg
 from agx_disasm.dataflow import (
     DataflowResult,
@@ -62,7 +63,7 @@ def find_archive_compiler(explicit: Optional[str] = None) -> Path:
     """Locate the native ``build/archive`` Metal compiler wrapper.
 
     Search order:
-      1. ``explicit`` path if provided.
+      1. ``explicit`` path if provided (the CLI ``--compiler`` option).
       2. ``AGX_ARCHIVE_BIN`` environment variable if set.
       3. ``<repo_root>/build/archive`` relative to this package.
       4. ``./build/archive`` relative to the current working directory.
@@ -101,7 +102,8 @@ def find_archive_compiler(explicit: Optional[str] = None) -> Path:
 
     raise ValueError(
         "Cannot compile '.metal' input: native archive compiler 'build/archive' not found. "
-        "Run ./scripts/build_tools.sh or set AGX_ARCHIVE_BIN."
+        "Run ./scripts/build_tools.sh in a repository checkout, then pass --compiler PATH "
+        "or set AGX_ARCHIVE_BIN."
     )
 
 
@@ -166,6 +168,7 @@ def _resolve_input_archive(
     input_path: str,
     entries: Optional[Sequence[str]] = None,
     msl: str = "4.0",
+    compiler: Optional[str] = None,
 ) -> Iterator[Tuple[str, bool]]:
     """Yield ``(archive_path, was_compiled_from_metal)`` for an archive or ``.metal`` input."""
     is_metal = Path(input_path).suffix.lower() == ".metal"
@@ -180,14 +183,17 @@ def _resolve_input_archive(
 
     with tempfile.TemporaryDirectory(prefix="agx_disasm_") as tmp_dir:
         out_archive = Path(tmp_dir) / f"{Path(input_path).stem}.archive"
-        compile_metal_archive(input_path, out_archive, entries=entries, msl=msl)
+        compile_metal_archive(
+            input_path, out_archive, entries=entries, msl=msl, compiler=compiler
+        )
         yield (str(out_archive), True)
 
 
 def _load_binaries(args: argparse.Namespace) -> Tuple[bool, Tuple[KernelBinary, ...]]:
     entries: Optional[List[str]] = getattr(args, "entry", None)
     msl: str = getattr(args, "msl", "4.0")
-    with _resolve_input_archive(args.archive, entries=entries, msl=msl) as (
+    compiler: Optional[str] = getattr(args, "compiler", None)
+    with _resolve_input_archive(args.archive, entries=entries, msl=msl, compiler=compiler) as (
         archive_path,
         was_compiled,
     ):
@@ -434,7 +440,9 @@ def _format_kernel_info(binary: KernelBinary) -> str:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    with _resolve_input_archive(args.archive, entries=args.entry, msl=args.msl) as (
+    with _resolve_input_archive(
+        args.archive, entries=args.entry, msl=args.msl, compiler=args.compiler
+    ) as (
         archive_path,
         _was_compiled,
     ):
@@ -644,9 +652,10 @@ def _load_single_binary(
     kernel: Optional[str],
     entry: Optional[str],
     msl: str,
+    compiler: Optional[str] = None,
 ) -> KernelBinary:
     entries: Optional[List[str]] = [entry] if entry is not None else None
-    with _resolve_input_archive(input_path, entries=entries, msl=msl) as (
+    with _resolve_input_archive(input_path, entries=entries, msl=msl, compiler=compiler) as (
         archive_path,
         was_compiled,
     ):
@@ -688,8 +697,9 @@ def _load_binaries_from_path(
     all_kernels: bool,
     entries: Optional[Sequence[str]],
     msl: str,
+    compiler: Optional[str] = None,
 ) -> Tuple[bool, Tuple[KernelBinary, ...]]:
-    with _resolve_input_archive(input_path, entries=entries, msl=msl) as (
+    with _resolve_input_archive(input_path, entries=entries, msl=msl, compiler=compiler) as (
         archive_path,
         was_compiled,
     ):
@@ -718,6 +728,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     multi_input, input_paths = _expand_stats_inputs(args.inputs, args.glob)
     entries: Optional[List[str]] = getattr(args, "entry", None)
     msl: str = getattr(args, "msl", "4.0")
+    compiler: Optional[str] = getattr(args, "compiler", None)
 
     all_binaries: List[KernelBinary] = []
     all_stats: List[KernelStats] = []
@@ -730,6 +741,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
             all_kernels=args.all_kernels,
             entries=entries,
             msl=msl,
+            compiler=compiler,
         )
         for binary in binaries:
             all_binaries.append(binary)
@@ -787,6 +799,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         kernel=args.kernel_a,
         entry=args.entry_a,
         msl=args.msl,
+        compiler=args.compiler,
     )
     bin_b = _load_single_binary(
         args.input_b,
@@ -794,6 +807,7 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         kernel=args.kernel_b,
         entry=args.entry_b,
         msl=args.msl,
+        compiler=args.compiler,
     )
     granularity: DiffGranularity = "kind"
     if args.by_mnemonic:
@@ -838,6 +852,19 @@ def _add_metal_compile_args(parser: argparse.ArgumentParser) -> None:
         choices=_SUPPORTED_MSL_VERSIONS,
         help="MSL language version when compiling a .metal file (default: 4.0).",
     )
+    _add_compiler_arg(parser)
+
+
+def _add_compiler_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--compiler",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Native archive compiler used for .metal inputs (built by "
+            "./scripts/build_tools.sh; default: $AGX_ARCHIVE_BIN, then build/archive)."
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -846,6 +873,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="agx-disasm",
         description="Empirically verified Apple GPU (AGX3) compute/MPP disassembler.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     list_parser = subparsers.add_parser(
@@ -1040,6 +1068,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=_SUPPORTED_MSL_VERSIONS,
         help="MSL language version when compiling .metal inputs (default: 4.0).",
     )
+    _add_compiler_arg(diff_parser)
     diff_gran_group = diff_parser.add_mutually_exclusive_group()
     diff_gran_group.add_argument(
         "--by-mnemonic",
@@ -1058,10 +1087,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    """CLI entrypoint."""
+    """CLI entrypoint.
+
+    Args:
+        argv: Optional argument list (defaults to ``sys.argv[1:]``).
+
+    Returns:
+        Process exit code: ``0`` on success, ``1`` when the input is malformed or a
+        file cannot be read or written (reported on stderr without a traceback).
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, OSError) as exc:
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

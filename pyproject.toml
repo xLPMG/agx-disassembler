@@ -4,16 +4,42 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agx-disassembler"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Disassembler for compiled Apple Silicon GPU (AGX3) compute and matrix kernels, targeting M3 and M4."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Luca-Philipp Grumbach" }]
 requires-python = ">=3.10"
 dependencies = []
+keywords = ["apple-gpu", "agx", "metal", "disassembler", "reverse-engineering"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Disassemblers",
+]
+
+[project.urls]
+Homepage = "https://github.com/xLPMG/agx-disassembler"
+Documentation = "https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md"
+Issues = "https://github.com/xLPMG/agx-disassembler/issues"
+Releases = "https://github.com/xLPMG/agx-disassembler/releases"
 
 [project.scripts]
 agx-disasm = "agx_disasm.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "agx_disasm.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
