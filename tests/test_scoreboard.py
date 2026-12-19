@@ -94,6 +94,111 @@ class ScoreboardTests(unittest.TestCase):
             pairs,
             [(0x00, 0x0E, ("r64l", "r64h"), True), (0x16, 0x24, ("r80l", "r80h"), True)],
         )
+        for dep in sb.dependencies:
+            self.assertEqual(dep.producer_slot, 1)
+
+    def test_per_slot_wait_drains_only_matching_slot(self) -> None:
+        # Interleaved atomics on slots 1, 2, 5: waiting on slot 1 must leave slot 2 in flight.
+        stream = (
+            "6711540000800100004200002000"  # 0x00: device_atomic add r64 (slot 1)
+            "6711541000802f00004404002000"  # 0x0e: device_atomic add r80 (slot 2)
+            "0604"                          # 0x1c: wait slots=1 (drains slot 1 only)
+            "6711540400800100004a08002000"  # 0x1e: device_atomic add r68 (slot 5)
+            "671154010080010000420c002000"  # 0x2c: device_atomic add r65 (slot 1) -> slots 2,5,1 active
+            "0c8010a5"                      # 0x3a: mov r0, r64 (no wait; drained at 0x1c)
+            "3ca0090100400000"              # 0x3e: mov r3, r80 (wait slot 2)
+            "1c880801"                      # 0x46: mov r1, r68 (no wait; slot 5 still un-drained)
+            "0e000000"                      # 0x4a: stop
+        )
+        cfg = _decode_cfg(stream)
+        sb = analyze_scoreboard(cfg)
+        self.assertEqual(sb.max_in_flight, 3)
+
+        by_prod = {}
+        for dep in sb.dependencies:
+            by_prod[dep.producer_offset] = dep
+
+        dep_s1 = by_prod[0x00]
+        self.assertEqual(dep_s1.producer_slot, 1)
+        self.assertTrue(dep_s1.has_explicit_wait)
+        self.assertEqual(dep_s1.wait_offset, 0x1C)
+
+        dep_s2 = by_prod[0x0E]
+        self.assertEqual(dep_s2.producer_slot, 2)
+        self.assertTrue(dep_s2.has_explicit_wait)
+        self.assertEqual(dep_s2.wait_offset, 0x3E)
+
+        dep_s5 = by_prod[0x1E]
+        self.assertEqual(dep_s5.producer_slot, 5)
+        self.assertFalse(dep_s5.has_explicit_wait)
+        self.assertIsNone(dep_s5.wait_offset)
+
+        report = format_scoreboard(cfg, sb)
+        self.assertIn("slot=1", report)
+        self.assertIn("slot=2", report)
+        self.assertIn("slot=5", report)
+
+        sb_dict = scoreboard_to_dict(sb)
+        dep_slots = [d["producer_slot"] for d in sb_dict["dependencies"]]
+        self.assertEqual(dep_slots, [1, 2, 5])
+
+    def test_mismatched_slot_wait_on_consumer_does_not_drain_other_slot(self) -> None:
+        stream = (
+            "6711541000802f00004404002000"  # 0x00: device_atomic add r80 (slot 2)
+            "3ca0090100200000"              # 0x0e: mov r3, r80 (wait slot 1 — wrong slot)
+            "3ca0090100400000"              # 0x16: mov r3, r80 (wait slot 2 — matching slot)
+            "0e000000"                      # 0x1e: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        self.assertEqual(len(sb.dependencies), 2)
+
+        first, second = sb.dependencies
+        self.assertEqual(first.consumer_offset, 0x0E)
+        self.assertFalse(first.has_explicit_wait)
+        self.assertIsNone(first.wait_offset)
+        self.assertEqual(first.severity, "medium")
+
+        self.assertEqual(second.consumer_offset, 0x16)
+        self.assertTrue(second.has_explicit_wait)
+        self.assertEqual(second.wait_offset, 0x16)
+
+    def test_already_drained_slot_retains_first_wait_offset(self) -> None:
+        # Mirrors probes.atomics atomic_wait_hp90_a6 (slot 5 drained, later read carries slot 4 wait).
+        stream = (
+            "6711540400800100004a08002000"  # 0x00: device_atomic add r68 (slot 5)
+            "1c88090100000040"              # 0x0e: mov r1, r68 (wait slot 5)
+            "2c88090100000020"              # 0x16: mov r2, r68 (wait slot 4)
+            "0e000000"                      # 0x1e: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        self.assertEqual(len(sb.dependencies), 2)
+        self.assertEqual(sb.dependencies[0].wait_offset, 0x0E)
+        self.assertEqual(sb.dependencies[1].wait_offset, 0x0E)
+
+    def test_multi_slot_wait_drains_matching_slots_and_untagged_fallback(self) -> None:
+        stream = (
+            "6710440000012000510100404600"  # 0x00: device_load reg=r0 (producer_slot=None)
+            "6711540000800100004200002000"  # 0x0e: device_atomic add r64 (slot 1)
+            "6711541000802f00004404002000"  # 0x1c: device_atomic add r80 (slot 2)
+            "6711540400800100004a08002000"  # 0x2a: device_atomic add r68 (slot 5)
+            "060c"                          # 0x38: wait slots=1,2
+            "09051c010000"                  # 0x3a: fadd32 r0, r2, r0 (consumes r0, no wait)
+            "0c8010a5"                      # 0x40: mov r0, r64 (no wait)
+            "2ca00801"                      # 0x44: mov r2, r80 (no wait)
+            "1c880801"                      # 0x48: mov r1, r68 (no wait)
+            "0e000000"                      # 0x4c: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        by_prod = {}
+        for dep in sb.dependencies:
+            by_prod[dep.producer_offset] = dep
+
+        self.assertEqual(by_prod[0x00].wait_offset, 0x38)
+        self.assertIsNone(by_prod[0x00].producer_slot)
+        self.assertEqual(by_prod[0x0E].wait_offset, 0x38)
+        self.assertEqual(by_prod[0x1C].wait_offset, 0x38)
+        self.assertIsNone(by_prod[0x2A].wait_offset)
+        self.assertFalse(by_prod[0x2A].has_explicit_wait)
 
     def test_multiple_in_flight_loads_and_barrier_drain(self) -> None:
         stream = (

@@ -1,12 +1,14 @@
 # agx-disassembler
 
-`agx-disasm` disassembles compiled Apple Silicon GPU (AGX3) compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses in pure Python 3.10+ with no third-party dependencies.
+`agx-disasm` disassembles compiled Apple9 (M3 and M4 family, AGX3) GPU compute and matrix kernels from Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files, and runs static CFG, loop, register-pressure, and async stall analyses in pure Python 3.10+ with no third-party dependencies.
 
 Browse the generated [ISA reference (`docs/isa.md`)](docs/isa.md) for every verified opcode rule, inferred bitfield layout, example encoding, provenance, and known gap.
 
 ## Supported devices
 
-`agx-disasm` decodes the native `applegpu_*` slice that Metal compiles for the GPU, so support depends on the slice, not the exact chip.
+`agx-disasm` supports the **Mac Apple9 GPU family (M3 and M4 series)**, which share the AGX3 instruction set. Older Apple7/Apple8 GPUs (M1/M2) and newer Apple10 GPUs (M5) use different instruction encodings and are not supported.
+
+Support is determined by the native `applegpu_*` slice that Metal compiles for the GPU, not the exact chip:
 
 - **Verified (hardware):** the slice is registered and every `probes/` kernel (including MPP) compiled on that hardware decodes 100%.
 - **Supported (unverified on hardware):** the slice is registered, but has not been tested on that specific Mac. Either it is expected to share a hardware-verified slice (Metal's toolchain defines no separate Max slice), or its non-MPP probes (332/332) were verified offline via `scripts/cross_compile.py` (`metal-tt`).
@@ -102,9 +104,9 @@ Limitations:
 
 - **Compute and matrix/MPP only.** Graphics, raster, texture, and raytracing opcodes are out of scope.
 - **Not a decompiler.** Outputs assembly, CFG/loops, liveness, and stall summaries rather than reconstructed MSL.
-- **Limited GPU slice table.** Only the Apple9 (`applegpu_g15g`, `applegpu_g15s`, `applegpu_g15d`, `applegpu_g16g`, `applegpu_g16s`) slices are registered in `src/agx_disasm/macho.py` (see [Supported devices](#supported-devices)); other Apple GPU generations (`g13*`, `g14*`, `g17*`) need their Mach-O subtypes and ISA differences verified.
+- **Apple9 Mac slices only.** Only the Mac Apple9 (`applegpu_g15g`, `applegpu_g15s`, `applegpu_g15d`, `applegpu_g16g`, `applegpu_g16s`) slices are registered in `src/agx_disasm/macho.py` (see [Supported devices](#supported-devices)); Apple7/Apple8 (`g13*`, `g14*`) and Apple10 (`g17*`) use different instruction encodings and require dedicated ISA profiles.
 - **Explicit unknowns.** Unverified control/flag bits and special registers are printed raw (e.g., `ctrl=0x...`, `sr0x95`) instead of being guessed.
-- **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing. Any wait, including slot-specific `wait` instructions and read-back `mov` waits, currently drains every in-flight producer; per-slot draining via the decoded `producer_slot`/`wait_slots` is not implemented yet.
+- **Heuristic stall analysis.** `--stalls` scores static instruction distances and verified wait bits; it does not model hardware caches or pipeline timing. Slot-specific waits (`wait`, 8-byte read-back `mov`) drain only matching scoreboard slots when the producer's `producer_slot` is decoded (currently `device_atomic`); producers without a decoded `producer_slot` (such as `device_load` and `mma`) and non-slot wait bits still drain conservatively.
 - **No AIR bitcode disassembly.** AIR-only `.metallib` files without a compiled `applegpu_*` slice raise an error listing the functions inside.
 
 ## Testing

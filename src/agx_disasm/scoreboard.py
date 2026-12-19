@@ -6,7 +6,7 @@ from typing import Dict, List, Literal, Optional, Set, Tuple
 from agx_disasm.cfg import CFG, Loop
 from agx_disasm.dataflow import DataflowResult, analyze_dataflow
 from agx_disasm.decoder import Instruction
-from agx_disasm.isa.base import AsyncDomain
+from agx_disasm.isa.base import AsyncDomain, SyncInfo
 
 
 StallSeverity = Literal["none", "low", "medium", "high"]
@@ -32,6 +32,7 @@ class AsyncDependency:
         cross_block: True if producer and consumer lie in different basic blocks.
         loop_carried: True if the reaching path crossed a natural loop back-edge.
         severity: Heuristic stall risk (``"none"``, ``"low"``, ``"medium"``, ``"high"``).
+        producer_slot: Optional scoreboard slot tag decoded on the producer instruction.
     """
 
     producer_offset: int
@@ -48,6 +49,7 @@ class AsyncDependency:
     cross_block: bool
     loop_carried: bool
     severity: StallSeverity
+    producer_slot: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +161,7 @@ class _InFlightState:
     producer_offset: int
     producer_block: int
     domain: AsyncDomain
+    producer_slot: Optional[int]
     inst_distance: int
     alu_between: int
     wait_offset: Optional[int]
@@ -202,6 +205,7 @@ def _merge_entry(a: _InFlightState, b: _InFlightState) -> _InFlightState:
         producer_offset=a.producer_offset,
         producer_block=a.producer_block,
         domain=a.domain,
+        producer_slot=a.producer_slot,
         inst_distance=min(a.inst_distance, b.inst_distance),
         alu_between=min(a.alu_between, b.alu_between),
         wait_offset=wait_off,
@@ -228,6 +232,7 @@ def _merge_state_maps(
                 producer_offset=entry.producer_offset,
                 producer_block=entry.producer_block,
                 domain=entry.domain,
+                producer_slot=entry.producer_slot,
                 inst_distance=entry.inst_distance,
                 alu_between=entry.alu_between,
                 wait_offset=entry.wait_offset,
@@ -251,8 +256,29 @@ def _merge_state_maps(
 def _is_independent_hiding_alu(inst: Instruction) -> bool:
     if inst.kind != "alu":
         return False
-    if inst.sync is not None and (inst.sync.is_async_producer or inst.sync.wait_mask != 0):
+    if inst.sync is not None and (
+        inst.sync.is_async_producer
+        or inst.sync.wait_mask != 0
+        or bool(inst.sync.wait_slots)
+    ):
         return False
+    return True
+
+
+def _wait_drains_entry(sync: Optional[SyncInfo], entry: _InFlightState) -> bool:
+    """Return True if ``sync`` drains the in-flight producer ``entry``.
+
+    When both the wait instruction (``sync.wait_slots``) and the producer
+    (``entry.producer_slot``) carry decoded scoreboard slot tags, draining is
+    restricted to matching slots. When either side lacks a decoded slot tag,
+    draining falls back conservatively to matching any wait.
+    """
+    if sync is None:
+        return False
+    if sync.wait_mask == 0 and not sync.wait_slots:
+        return False
+    if sync.wait_slots and entry.producer_slot is not None:
+        return entry.producer_slot in sync.wait_slots
     return True
 
 
@@ -292,7 +318,7 @@ def _transfer_block(
     for inst in instructions:
         sync = inst.sync
         is_producer = sync is not None and sync.is_async_producer
-        has_wait = sync is not None and sync.wait_mask != 0
+        has_wait = sync is not None and (sync.wait_mask != 0 or bool(sync.wait_slots))
         is_barrier = sync is not None and sync.is_barrier
 
         if is_producer:
@@ -316,7 +342,12 @@ def _transfer_block(
                 if prod_inst.sync is None or not prod_inst.sync.is_async_producer:
                     continue
                 entry = state[prod_off]
-                wait_off = inst.offset if has_wait else entry.wait_offset
+                if entry.wait_offset is not None:
+                    wait_off: Optional[int] = entry.wait_offset
+                elif _wait_drains_entry(sync, entry):
+                    wait_off = inst.offset
+                else:
+                    wait_off = None
                 explicit_wait = wait_off is not None
                 reg_labels = tuple(
                     _format_half_slot(slot) for slot in sorted(set(slots_by_prod[prod_off]))
@@ -353,6 +384,7 @@ def _transfer_block(
                         cross_block=cross_block,
                         loop_carried=loop_carried,
                         severity=severity,
+                        producer_slot=entry.producer_slot,
                     )
                 )
 
@@ -380,6 +412,7 @@ def _transfer_block(
                     producer_offset=entry.producer_offset,
                     producer_block=entry.producer_block,
                     domain=entry.domain,
+                    producer_slot=entry.producer_slot,
                     inst_distance=entry.inst_distance,
                     alu_between=entry.alu_between,
                     wait_offset=entry.wait_offset if entry.wait_offset is not None else inst.offset,
@@ -389,11 +422,12 @@ def _transfer_block(
 
         if has_wait:
             for prod_off, entry in list(state.items()):
-                if entry.wait_offset is None:
+                if entry.wait_offset is None and _wait_drains_entry(sync, entry):
                     state[prod_off] = _InFlightState(
                         producer_offset=entry.producer_offset,
                         producer_block=entry.producer_block,
                         domain=entry.domain,
+                        producer_slot=entry.producer_slot,
                         inst_distance=entry.inst_distance,
                         alu_between=entry.alu_between,
                         wait_offset=inst.offset,
@@ -407,6 +441,7 @@ def _transfer_block(
                 producer_offset=entry.producer_offset,
                 producer_block=entry.producer_block,
                 domain=entry.domain,
+                producer_slot=entry.producer_slot,
                 inst_distance=entry.inst_distance + 1,
                 alu_between=entry.alu_between + (1 if hiding_alu else 0),
                 wait_offset=entry.wait_offset,
@@ -419,6 +454,7 @@ def _transfer_block(
                 producer_offset=inst.offset,
                 producer_block=block_start,
                 domain=sync.async_domain,
+                producer_slot=sync.producer_slot,
                 inst_distance=0,
                 alu_between=0,
                 wait_offset=None,
@@ -672,10 +708,11 @@ def format_scoreboard(cfg: CFG, sb: ScoreboardResult) -> str:
                 flags.append("loop_carried")
             if dep.barrier_between:
                 flags.append("barrier_drained")
+            slot_s = f" slot={dep.producer_slot}" if dep.producer_slot is not None else ""
             lines.append(
                 f"  0x{dep.producer_offset:04x}({dep.producer_mnemonic}:{dep.async_domain})"
                 f" -> 0x{dep.consumer_offset:04x}({dep.consumer_mnemonic})"
-                f" [{regs_s}] dist={dep.inst_distance} alu={dep.alu_between}"
+                f" [{regs_s}]{slot_s} dist={dep.inst_distance} alu={dep.alu_between}"
                 f" wait={wait_s} ({', '.join(flags)})"
             )
 
@@ -726,6 +763,7 @@ def scoreboard_to_dict(sb: ScoreboardResult) -> Dict[str, object]:
                 "producer_mnemonic": dep.producer_mnemonic,
                 "consumer_mnemonic": dep.consumer_mnemonic,
                 "async_domain": dep.async_domain,
+                "producer_slot": dep.producer_slot,
                 "registers": list(dep.registers),
                 "inst_distance": dep.inst_distance,
                 "alu_between": dep.alu_between,
