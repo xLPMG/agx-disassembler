@@ -20,7 +20,8 @@ from agx_disasm.isa.base import (
     reg_u,
 )
 
-_SR_NAMES: Dict[int, str] = {
+# Special register IDs read by get_sr (probes.basic sr_* kernels); other IDs print as sr0xNN.
+SR_NAMES: Dict[int, str] = {
     0x82: "lane_id",
     0x85: "simdgroup_id",
     0x98: "threads_per_tg.x",
@@ -170,7 +171,7 @@ def _decode_get_sr_operands(data: bytes, offset: int) -> DecodedOperands:
     is_32 = extract_bits(raw, 3, 1) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
     sr_idx = extract_bits(raw, 8, 8)
-    sr_name = _SR_NAMES[sr_idx] if sr_idx in _SR_NAMES else f"sr{sr_idx:#x}"
+    sr_name = SR_NAMES[sr_idx] if sr_idx in SR_NAMES else f"sr{sr_idx:#x}"
     sr = reg_sr(sr_idx, name=sr_name, width=32 if is_32 else 16)
     return DecodedOperands(
         text=f"{dst.format()}, {sr.format()}",
@@ -1640,7 +1641,7 @@ G15S_OPCODES = (
         value=b"\x67\x00",
         length=14,
         kind="mem",
-        provenance="probes.basic (ld_f32_*, ld_f16_*, ld_u16_*, ld_u32_*, ld_f32x2_*, ld_f32x4_*, mem_base_r_diff, mem_widths)",
+        provenance="probes.basic (ld_f32_*, ld_f16_*, ld_u16_*, ld_u32_*, ld_f32x2_*, ld_f32x4_*, mem_base_r_diff, mem_widths); byte-4 bit 7 (bit 39) of the base field unverified: set only in probes.int_alu (u16_idx_load: byte 4 = 0x80) and probes.mpp_large (coop_64x128_sg4_f16: 0xcc/0xce), where decoding all 8 bits gives bases u256, u408, u412, r204 and r206 beyond those the probes above exercise, and with bit 7 clear, 0xcc/0xce would be the 0x4c/0x4e uniform bases coop_64x128_sg4_f16 also uses",
         decode_operands=_decode_device_load_operands,
     ),
     OpcodeSpec(
@@ -1658,7 +1659,7 @@ G15S_OPCODES = (
         value=b"\xe7\x00",
         length=14,
         kind="mem",
-        provenance="probes.basic (st_f32_*, st_f16_*, st_f32x4_*, mem_store_variants, mov_imm_*)",
+        provenance="probes.basic (st_f32_*, st_f16_*, st_f32x4_*, mem_store_variants, mov_imm_*); byte-4 bit 7 (bit 39) of the base field unverified: set only in probes.mpp_large (coop_64x128_sg4_f16: byte 4 = 0x80), where decoding all 8 bits gives base u256 beyond those the probes above exercise",
         decode_operands=_decode_device_store_operands,
     ),
     OpcodeSpec(

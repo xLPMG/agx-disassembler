@@ -63,6 +63,16 @@ class IsaDocTests(unittest.TestCase):
         self.assertIn("1 unknown span", markdown)
         self.assertIn("| `applegpu_g16s` | `ffff` | 1 | 2 | `probes.synthetic:bad` |", markdown)
 
+    def test_render_overview_lists_arches_and_special_registers(self) -> None:
+        # get_sr r0, tid.x; get_sr r2l, sr0x95 (probes.atomics); stop.
+        markdown = render_isa_markdown([_kernel("0ca01006" + "24951006" + "0e000000")])
+        title = markdown.splitlines()[0]
+        for arch in ("applegpu_g15s", "applegpu_g15g", "applegpu_g15d", "applegpu_g16g", "applegpu_g16s"):
+            self.assertIn(arch, title)
+        self.assertIn("| `0xa0` | `tid.x` | 1 | `probes.synthetic:k` |", markdown)
+        self.assertIn("| `0x95` | unnamed (`sr0x95`) | 1 | `probes.synthetic:k` |", markdown)
+        self.assertIn("| `0x82` | `lane_id` | 0 |  |", markdown)
+
     def test_render_rejects_mismatched_derived_provenance(self) -> None:
         base = IsaProfile(
             arch="base",

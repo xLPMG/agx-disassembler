@@ -23,6 +23,7 @@ from agx_disasm.isa import (
     SyncInfo,
     get_isa,
 )
+from agx_disasm.isa.g15s import SR_NAMES
 from agx_disasm.macho import KernelBinary
 
 CORPUS_FORMAT = 1
@@ -650,6 +651,243 @@ def _derived_overrides(profile: IsaProfile, base: IsaProfile) -> List[OpcodeSpec
     return list(profile.opcodes[:extra])
 
 
+def _rule_link(base: IsaProfile, name: str, in_table: bool = False) -> str:
+    for index in range(len(base.opcodes)):
+        if base.opcodes[index].name == name:
+            return f"[{_code(name, in_table=in_table)}](#{_anchor(index + 1)})"
+    return _code(name, in_table=in_table)
+
+
+def _join_ints(values: set) -> str:
+    parts: List[str] = []
+    for value in sorted(values):
+        parts.append(str(value))
+    return ", ".join(parts)
+
+
+def _special_register_kernels(base: IsaProfile, hits_by_rule: List[List[_Hit]]) -> Dict[int, Dict[str, int]]:
+    """Map each special-register ID read by ``get_sr`` probe hits to ``{kernel label: code size}``."""
+    sr_kernels: Dict[int, Dict[str, int]] = {}
+    for index in range(len(base.opcodes)):
+        if base.opcodes[index].name != "get_sr":
+            continue
+        for hit in hits_by_rule[index]:
+            for reg in hit.inst.reads:
+                if reg.file != "sr":
+                    continue
+                if reg.index not in sr_kernels:
+                    sr_kernels[reg.index] = {}
+                sr_kernels[reg.index][hit.kernel.label] = len(hit.kernel.main)
+    return sr_kernels
+
+
+def _smallest_kernel(kernels_by_label: Dict[str, int]) -> str:
+    ordered = sorted(kernels_by_label, key=lambda label: (kernels_by_label[label], label))
+    return ordered[0]
+
+
+def _render_overview(
+    base: IsaProfile,
+    hits_by_rule: List[List[_Hit]],
+) -> List[str]:
+    """Render the architecture overview: registers, control flow, sync, and metadata.
+
+    Args:
+        base: Fully documented base profile.
+        hits_by_rule: Base-architecture probe hits per rule index of ``base``.
+
+    Returns:
+        Markdown lines for the ``## Architecture overview`` section.
+    """
+    rule_count = len(base.opcodes)
+    lines: List[str] = []
+    lines.append("## Architecture overview")
+    lines.append("")
+    lines.append(
+        "A summary of the machine model the decoder assumes. Tables are generated from the ISA "
+        "profiles and probe hits; prose links to the rules whose provenance backs it. Anything "
+        "marked *unverified* is not established by this repository's probes."
+    )
+    lines.append("")
+
+    lines.append("### Register files")
+    lines.append("")
+    lines.append("| file | syntax | contents |")
+    lines.append("|---|---|---|")
+    lines.append(
+        "| `r` | `rN` 32-bit, `rNl`/`rNh` 16-bit halves, `rN:rN+1` 64-bit pair, `rA..rB` range | "
+        "general-purpose registers (GPRs) |"
+    )
+    lines.append("| `u` | as `r`, with prefix `u` | uniform registers |")
+    lines.append(
+        "| `sr` | symbolic name or `sr0xNN` | special registers, read by "
+        f"{_rule_link(base, 'get_sr', in_table=True)}; no 16-bit halves |"
+    )
+    lines.append("")
+    lines.append(
+        "- `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots "
+        "(`rNl` = slot 2N, `rNh` = slot 2N+1); dataflow and liveness are tracked per half slot."
+    )
+    lines.append(
+        "- The number of registers a kernel allocates is reported by its metadata (`gpr_count`, "
+        "`uniform_reg_count`; see [Per-kernel metadata](#per-kernel-metadata)). Architectural "
+        "register-file sizes are *unverified*; each rule's field table shows which register "
+        "numbers its encoding can address."
+    )
+    lines.append(
+        f"- Observed compiler convention: {_rule_link(base, 'device_atomic')} returns the old "
+        "value in `r(N+64)`, which compilers zero before the atomic."
+    )
+    lines.append("")
+
+    lines.append("### Special registers")
+    lines.append("")
+    sr_kernels = _special_register_kernels(base, hits_by_rule)
+    sr_ids = set(SR_NAMES)
+    for sr_id in sr_kernels:
+        sr_ids.add(sr_id)
+    lines.append(
+        "Special-register IDs read by probe kernels. The example is the smallest probe reading the "
+        "register; its Metal source in [`probes/`](../probes) shows the matching attribute."
+    )
+    lines.append("")
+    lines.append("| ID | name | probe kernels | example probe |")
+    lines.append("|---|---|---:|---|")
+    for sr_id in sorted(sr_ids):
+        if sr_id in SR_NAMES:
+            name = _code(SR_NAMES[sr_id], in_table=True)
+        else:
+            name = f"unnamed ({_code(f'sr{sr_id:#x}', in_table=True)})"
+        count = 0
+        example = ""
+        if sr_id in sr_kernels:
+            count = len(sr_kernels[sr_id])
+            example = _code(_smallest_kernel(sr_kernels[sr_id]), in_table=True)
+        lines.append(f"| `{sr_id:#04x}` | {name} | {count} | {example} |")
+    lines.append("")
+
+    lines.append("### Control flow")
+    lines.append("")
+    lines.append(
+        "Structured control flow compiles to execution-mask instructions plus mask-conditional "
+        "branches. Their encodings, sub-operations, and branch targets are probe-verified; the "
+        "per-thread mask semantics implied by the names (prior art: `dougallj/applegpu`) are "
+        "*unverified* here."
+    )
+    lines.append("")
+    lines.append(
+        f"- {_rule_link(base, 'if_icmp')}: byte 3 selects `if` (0x01), `if.not` (0x21), or "
+        "`loop_push` (0x1a)."
+    )
+    lines.append(
+        f"- {_rule_link(base, 'while_icmp')}: byte 3 selects `while` (0x02) or `while.not` (0x22)."
+    )
+    lines.append(f"- {_rule_link(base, 'else_icmp')} and {_rule_link(base, 'pop_exec')} (count `n` in byte 3).")
+    lines.append(
+        f"- {_rule_link(base, 'jmp_exec_any')} / {_rule_link(base, 'jmp_exec_none')}: signed 48-bit "
+        "byte offset in bits 24-71, relative to the instruction start."
+    )
+    lines.append(
+        f"- {_rule_link(base, 'exec_ctrl')}: `jmp_exec_any` layout with byte-2 bit 6 clear; "
+        "semantics *unverified*, so no branch target."
+    )
+    lines.append("")
+
+    sync_rows: List[str] = []
+    slot_mov_links: List[str] = []
+    for index in range(rule_count):
+        spec = base.opcodes[index]
+        domains = set()
+        producer_slots = set()
+        wait_slots = set()
+        other_waits = 0
+        barriers = set()
+        for hit in hits_by_rule[index]:
+            sync = hit.inst.sync
+            if sync is None:
+                continue
+            if sync.is_async_producer:
+                if sync.async_domain:
+                    domains.add(sync.async_domain)
+                else:
+                    domains.add("async")
+            if sync.producer_slot is not None:
+                producer_slots.add(sync.producer_slot)
+            if sync.wait_slots:
+                for slot in sync.wait_slots:
+                    wait_slots.add(slot)
+            elif sync.wait_mask != 0:
+                other_waits += 1
+            if sync.is_barrier:
+                barrier = sync.barrier_scope if sync.barrier_scope else "barrier"
+                if sync.barrier_mem_flags:
+                    barrier = f"{barrier} ({', '.join(sync.barrier_mem_flags)})"
+                barriers.add(barrier)
+        if not domains and not producer_slots and not wait_slots and other_waits == 0 and not barriers:
+            continue
+        link = f"[{_code(spec.name, in_table=True)}](#{_anchor(index + 1)})"
+        if spec.name == "mov" and wait_slots:
+            slot_mov_links.append(f"[rule {index + 1}](#{_anchor(index + 1)})")
+        other_text = ""
+        if other_waits > 0:
+            other_text = str(other_waits)
+        sync_rows.append(
+            f"| {link} | {', '.join(sorted(domains))} | {_join_ints(producer_slots)} | "
+            f"{_join_ints(wait_slots)} | {other_text} | {'; '.join(sorted(barriers))} |"
+        )
+
+    lines.append("### Scoreboard and waits")
+    lines.append("")
+    lines.append(
+        f"- {_rule_link(base, 'device_atomic')} bits 73-75 select a producer scoreboard slot: 0 "
+        "discards the result, 1-6 tag the scoreboard slot that a later slot wait names."
+    )
+    mov_text = "`mov`"
+    if slot_mov_links:
+        mov_text = f"`mov` ({', '.join(slot_mov_links)})"
+    lines.append(
+        f"- Slot waits: {_rule_link(base, 'wait')} byte-1 bits 2-7 wait on slots 1-6; 8-byte GPR "
+        f"{mov_text} bits 45-47 wait on slots 1-3 and bits 61-63 on slots 4-6. "
+        "`SyncInfo.wait_mask` sets bit `s` for slot `s`."
+    )
+    lines.append(
+        "- Other producers carry no decoded slot field, and other wait bits are single verified "
+        "bits without slot numbers; which producers those waits drain is *unverified*."
+    )
+    lines.append("")
+    lines.append("Sync behaviour decoded in probe hits:")
+    lines.append("")
+    lines.append("| rule | async domains | producer slots | slot waits | hits with other waits | barriers |")
+    lines.append("|---|---|---|---|---:|---|")
+    if sync_rows:
+        lines.extend(sync_rows)
+    else:
+        lines.append("|  |  |  |  |  |  |")
+    lines.append("")
+
+    lines.append("### Per-kernel metadata")
+    lines.append("")
+    lines.append(
+        "Resource counts come from the `__GPU_METADATA` FlatBuffer (`agx-disasm info`), not from the "
+        "instruction stream:"
+    )
+    lines.append("")
+    lines.append("| field | source | meaning |")
+    lines.append("|---|---|---|")
+    lines.append("| `gpr_count` | `root.f0.f0` | allocated 32-bit GPRs |")
+    lines.append("| `uniform_reg_count` | `root.f0.f1` | allocated 32-bit uniform registers |")
+    lines.append("| `threadgroup_memory_bytes` | `root.f0.f28` | static threadgroup memory |")
+    lines.append("| `spill_bytes` | `root.f0.f14` (else `f41`) | stack/spill memory |")
+    lines.append("")
+    lines.append(
+        "Buffer bindings map each `[[buffer(N)]]` to the uniform registers holding its 64-bit "
+        "pointer (`root.f0.f4[]` entries with `f0 == 5`) or its preloaded constant words "
+        "(`root.f0.f2[]` entries with `f0 == 5`); see `src/agx_disasm/metadata.py`."
+    )
+    lines.append("")
+    return lines
+
+
 def render_isa_markdown(
     kernels: Sequence[ProbeKernel],
     base_arch: str = "applegpu_g15s",
@@ -724,7 +962,12 @@ def render_isa_markdown(
                 probes_by_rule[rule_index].add(kernel.label)
 
     lines: List[str] = []
-    lines.append(f"# Apple GPU compute ISA reference ({base_arch})")
+    derived: List[Tuple[str, List[OpcodeSpec]]] = []
+    all_arches: List[str] = [base_arch]
+    for arch in derived_arches:
+        derived.append((arch, _derived_overrides(get_isa(arch), base)))
+        all_arches.append(arch)
+    lines.append(f"# Apple GPU compute ISA reference ({', '.join(all_arches)})")
     lines.append("")
     lines.append(
         f"> Generated by {_code(generator)} from `src/agx_disasm/isa/` and {_code(corpus_path)}. "
@@ -739,6 +982,25 @@ def render_isa_markdown(
         "here is undecoded; anything marked *unverified* in provenance is a known gap."
     )
     lines.append("")
+    if derived:
+        override_total = 0
+        derived_names: List[str] = []
+        for arch, overrides in derived:
+            override_total += len(overrides)
+            derived_names.append(_code(arch))
+        if override_total == 0:
+            relation = "inherit every rule unchanged"
+        else:
+            relation = (
+                f"inherit every rule and add {_plural(override_total, 'architecture-specific override')} "
+                "(see [Derived architectures](#derived-architectures))"
+            )
+        lines.append(
+            f"Rules are documented for the base profile {_code(base_arch)}; {', '.join(derived_names)} "
+            f"{relation}."
+        )
+        lines.append("")
+    lines.extend(_render_overview(base, hits_by_rule))
     lines.append("## Encoding conventions")
     lines.append("")
     lines.append(f"- Instructions are variable length, aligned to {base.alignment} bytes, and little-endian.")
@@ -981,6 +1243,29 @@ def render_isa_markdown(
     if not any_unhit:
         lines.append("None.")
     lines.append("")
+    lines.append("### Unnamed special registers")
+    lines.append("")
+    lines.append(
+        "Special-register IDs that probe kernels read with `get_sr` but that have no verified name; "
+        "they print as `sr0xNN`."
+    )
+    lines.append("")
+    sr_kernels = _special_register_kernels(base, hits_by_rule)
+    unnamed_ids: List[int] = []
+    for sr_id in sorted(sr_kernels):
+        if sr_id not in SR_NAMES:
+            unnamed_ids.append(sr_id)
+    if not unnamed_ids:
+        lines.append("None.")
+    else:
+        lines.append("| ID | probe kernels | example probe |")
+        lines.append("|---|---:|---|")
+        for sr_id in unnamed_ids:
+            lines.append(
+                f"| `{sr_id:#04x}` | {len(sr_kernels[sr_id])} | "
+                f"{_code(_smallest_kernel(sr_kernels[sr_id]), in_table=True)} |"
+            )
+    lines.append("")
     lines.append("### Undecoded byte spans")
     lines.append("")
     if not unknown_span_counts:
@@ -997,12 +1282,11 @@ def render_isa_markdown(
             )
     lines.append("")
 
-    if derived_arches:
+    if derived:
         lines.append("## Derived architectures")
         lines.append("")
-        for arch in derived_arches:
+        for arch, overrides in derived:
             profile = get_isa(arch)
-            overrides = _derived_overrides(profile, base)
             lines.append(f"### {arch}")
             lines.append("")
             if overrides:
