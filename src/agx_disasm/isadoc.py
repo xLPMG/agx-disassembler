@@ -1287,11 +1287,18 @@ def _md_intro(reference: IsaReference, generator: str, corpus_path: str, edit_no
     lines.append(banner)
     lines.append("")
     lines.append(
-        "This reference lists every empirically verified opcode rule in the decoder. Each rule "
-        "entry gives the prefix bit pattern, length rule, observed sub-operations, inferred "
-        "operand field layouts, real encodings from compiled differential probes, and the probe "
-        "evidence (`provenance`) that supports the rule. Encodings not listed here are undecoded, "
-        "and anything marked *unverified* in provenance is a known gap."
+        "This reference is not a complete Apple GPU instruction set specification. It documents "
+        "only the compute and matrix (MPP) opcode rules encountered in tested compute kernels "
+        "and verified through compiled differential probes. Graphics, raster, texture, "
+        "raytracing, and other unencountered compute instructions or encoding forms are omitted "
+        "and remain undecoded."
+    )
+    lines.append("")
+    lines.append(
+        "Each rule entry gives the prefix bit pattern, length rule, observed sub-operations, "
+        "inferred operand field layouts, real encodings from the probe corpus, and the probe "
+        "evidence (`provenance`) that supports the rule. Anything marked *unverified* in "
+        "provenance is a known gap."
     )
     lines.append("")
     if reference.derived:
