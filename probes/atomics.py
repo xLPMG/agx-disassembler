@@ -265,3 +265,36 @@ for _lane in ("x", "y", "z", "w"):
 
 for _element in (1, 63, 1000, 20000):
     PROBES[f"atomic_imm_off_{_element}"] = ("probe", _imm_offset_atomic(_element))
+
+
+def _atomic_u16_old_probe(out_ty: str, expr: str) -> str:
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device {out_ty}* out [[buffer(1)]],
+                  device const ushort* lo [[buffer(2)]],
+                  device const uint* in [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint old = atomic_fetch_add_explicit(&buf[tid], in[tid], memory_order_relaxed);
+    (void)lo;
+    {expr}
+}}
+"""
+    )
+
+
+PROBES["atomic_old_u16_ll"] = ("probe", _atomic_u16_old_probe("ushort", "out[tid] = (ushort)old;"))
+PROBES["atomic_old_u16_hh"] = ("probe", _atomic_u16_old_probe("ushort", "out[tid] = (ushort)(old >> 16);"))
+PROBES["atomic_old_u16_lh"] = ("probe", _atomic_u16_old_probe("ushort2", "out[tid] = ushort2((ushort)(old >> 16), lo[tid]);"))
+PROBES["atomic_old_u16_hl"] = ("probe", _atomic_u16_old_probe("ushort2", "out[tid] = ushort2(lo[tid], (ushort)old);"))
+PROBES["atomic_old_u16_pack_hh"] = ("probe", _atomic_u16_old_probe("ushort2", "out[tid] = ushort2(lo[tid], (ushort)(old >> 16));"))
+PROBES["atomic_bool_xchg"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic<bool>* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = atomic_exchange_explicit(acc + tid, true, memory_order_relaxed);
+}
+""",
+)

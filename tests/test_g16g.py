@@ -12,7 +12,7 @@ class G16gIsaTests(unittest.TestCase):
         # Byte sequences from probes.mma coop_8 and probes.mpp_large mm128x64_sg4_f32 on M4 (applegpu_g16g).
         raw = bytes.fromhex(
             "598725190002"  # fmul32 r5, r3, r12
-            "0480152000000010"  # mov r0l, r64l (8B, byte 3 & 7 == 0, unverified bit 60)
+            "0480152000000010"  # mov r0h, r64l (8B, byte 3 & 7 == 0, bit 18 = dst.half, unverified bit 60)
             "0e000000"  # stop
         )
         binary = KernelBinary(
@@ -28,7 +28,7 @@ class G16gIsaTests(unittest.TestCase):
         self.assertEqual(res.unknown_bytes, 0)
         self.assertEqual([inst.mnemonic for inst in res.instructions], ["f32_alu", "mov", "stop"])
         self.assertEqual(res.instructions[0].operands, "fmul32 r5, r3, r12")
-        self.assertEqual(res.instructions[1].operands, "r0l, r64l")
+        self.assertEqual(res.instructions[1].operands, "r0h, r64l")
         self.assertEqual(res.instructions[1].sync.unverified_bits, 0x1000)
 
     def test_inherited_rules_record_cross_generation_provenance(self) -> None:

@@ -406,8 +406,8 @@ class G15sIsaTests(unittest.TestCase):
             "0ca0d006"  # get_sr r48, tid.x (get_sr_hi)
             "cc88a200080cd202"  # mov_imm32 r44, 0x5a5a08 (mov_imm32_hi)
             "0b00c000"  # mov r48, 0x0 (mov_zero_hi)
-            "fca04a0000000000"  # mov_imm32 r31, 0x20 with bit-19 flag (mm128x64_sg4_f16)
-            "e4a455a200000010"  # mov r30l, r82l, 8B 16-bit GPR source form (mm128x64_sg4_f16)
+            "fca04a0000000000"  # mov_imm32 r95, 0x20 (bit 19 = +64, mm128x64_sg4_f16)
+            "e4a455a200000010"  # mov r30h, r82l, 8B 16-bit GPR source form (bit 18 = dst.half, mm128x64_sg4_f16)
             "54ba4004"  # mov r21l, r93l, 4B 16-bit GPR source form (mm128x64_sg4_f32)
             "0a292aa08702"  # icmp, byte 2 0x2a -> 6B (mm128x64_sg4_f32)
             "0a1c2b81060080020000"  # icmp, byte 2 0x2b -> 10B (mm128x64_sg4_f32)
@@ -415,7 +415,7 @@ class G15sIsaTests(unittest.TestCase):
             "8f845722"  # while_icmp with bit 16 (mm128x64_sg4_f32)
             "06f0"  # wait on scoreboard slots 3-6 (mm128x64_sg4_f32)
             "2701540c031c1430f0150900"  # asr r6, r7, 0x5, 12B immediate form (mm128x64_sg4_f32 preamble)
-            "4481260000000000"  # mov_imm32 r4l, 0x1 with bit-18 flag (k0_64x32_sg4_f16)
+            "4481260000000000"  # mov_imm32 r4h, 0x1 (bit 18 = dst.half, k0_64x32_sg4_f16)
             "0f000400000000000000"  # exec_ctrl, no branch target (k0_64x32_sg4_f16)
             "0e000000"  # stop
         )
@@ -448,12 +448,15 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[1].writes, (reg_r(44),))
         self.assertEqual(insts[2].operands, "r48, 0x0")
         self.assertEqual(insts[2].writes, (reg_r(48),))
-        self.assertEqual(insts[3].operands, "r31, 0x20, b19")
-        self.assertEqual(insts[4].operands, "r30l, r82l")
+        self.assertEqual(insts[3].operands, "r95, 0x20")
+        self.assertEqual(insts[3].writes, (reg_r(95),))
+        self.assertEqual(insts[4].operands, "r30h, r82l")
+        self.assertEqual(insts[4].writes, (reg_r(30, width=16, half="h"),))
         self.assertEqual(insts[5].operands, "r21l, r93l")
         self.assertEqual(insts[10].operands, "slots=3,4,5,6")
         self.assertEqual(insts[11].operands, "r6, r7, 0x5")
-        self.assertEqual(insts[12].operands, "r4l, 0x1, b18")
+        self.assertEqual(insts[12].operands, "r4h, 0x1")
+        self.assertEqual(insts[12].writes, (reg_r(4, width=16, half="h"),))
         self.assertIsNone(insts[13].branch_target)
 
     def test_gpr_mov_reads_r64_plus_sources(self) -> None:
@@ -488,6 +491,60 @@ class G15sIsaTests(unittest.TestCase):
             "0c8110a5",  # 32-bit mov with an odd source half index (never observed)
         ):
             self.assertIsNone(G15S_ISA.match(bytes.fromhex(hex_str), 0), hex_str)
+
+    def test_mov16_half_selects_and_mov_imm32_b18_b19_and_10b_form(self) -> None:
+        # probes.atomics atomic_old_u16_*: unified 16-bit GPR mov (including byte 3 & 7 == 6)
+        # covering all four (bit 18 = dst.half, bit 8 = src.half) combinations.
+        stream = (
+            "048009a600200000"  # mov r0l, r64l
+            "148109a600200000"  # mov r1l, r64h
+            "04800da600200000"  # mov r0h, r64l
+            "04810da600200000"  # mov r0h, r64h
+            "14810da600200000"  # mov r1h, r64h
+            "04f8060018080200"  # mov_imm32 r0h, 0x5678 (b18 = dst.half)
+            "9ca00a0000000000"  # mov_imm32 r73, 0x20 (b19 = +64)
+            "84e00a000e000000"  # mov_imm32 r72l, 0x3e0 (b19 = +64, 16-bit dst)
+            "0cad4a2c14046909"  # mov_imm32 r80, 0x2d2d2d2d (b19 + b22 = +80)
+            "a4f80e0018080200"  # mov_imm32 r74h, 0x5678 (b18 + b19 combined)
+            "6cb20b32080891012080"  # mov_imm32 r70, 0x32323232 (bit 16 -> 10B form)
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        insts = res.instructions
+        self.assertEqual(
+            [(inst.mnemonic, len(inst.raw), inst.operands) for inst in insts],
+            [
+                ("mov", 8, "r0l, r64l"),
+                ("mov", 8, "r1l, r64h"),
+                ("mov", 8, "r0h, r64l"),
+                ("mov", 8, "r0h, r64h"),
+                ("mov", 8, "r1h, r64h"),
+                ("mov_imm32", 8, "r0h, 0x5678"),
+                ("mov_imm32", 8, "r73, 0x20"),
+                ("mov_imm32", 8, "r72l, 0x3e0"),
+                ("mov_imm32", 8, "r80, 0x2d2d2d2d"),
+                ("mov_imm32", 8, "r74h, 0x5678"),
+                ("mov_imm32", 10, "r70, 0x32323232"),
+                ("stop", 4, ""),
+            ],
+        )
+        self.assertEqual(insts[0].writes, (reg_r(0, width=16, half="l"),))
+        self.assertEqual(insts[0].reads, (reg_r(64, width=16, half="l"),))
+        self.assertEqual(insts[1].writes, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(insts[1].reads, (reg_r(64, width=16, half="h"),))
+        self.assertEqual(insts[2].writes, (reg_r(0, width=16, half="h"),))
+        self.assertEqual(insts[2].reads, (reg_r(64, width=16, half="l"),))
+        self.assertEqual(insts[4].writes, (reg_r(1, width=16, half="h"),))
+        self.assertEqual(insts[4].reads, (reg_r(64, width=16, half="h"),))
+        self.assertEqual(insts[5].writes, (reg_r(0, width=16, half="h"),))
+        self.assertEqual(insts[6].writes, (reg_r(73),))
+        self.assertEqual(insts[7].writes, (reg_r(72, width=16, half="l"),))
+        self.assertEqual(insts[8].writes, (reg_r(80),))
+        self.assertEqual(insts[9].writes, (reg_r(74, width=16, half="h"),))
+        self.assertEqual(insts[10].writes, (reg_r(70),))
+        # get_sr must still win when byte-2 bit 20 is set and byte-3 bits 25-26 are 0b11.
+        self.assertEqual(_decode_hex("24a414060e000000").instructions[0].mnemonic, "get_sr")
 
     def test_device_atomic_return_value_index_and_op_fields(self) -> None:
         # probes.atomics: the old value returns in r(64 + byte3), val is bits 47-53, idx bits 55-61.
@@ -565,10 +622,10 @@ class G15sIsaTests(unittest.TestCase):
         # Byte-3 & 7 == 0 16-bit GPR mov forms from probes.mpp_large (mm64x128_sg4_f32 on g15s
         # and mm128x64_sg4_f32 on g16g).
         stream = (
-            "04800400"  # mov r0l, r64l (4B)
+            "04800400"  # mov r0h, r64l (4B, bit 18 = dst.half)
             "848c1820"  # mov r8l, r70l (4B)
             "44800800"  # mov r4l, r64l (4B)
-            "0480152000000010"  # mov r0l, r64l (8B, unverified bit 60)
+            "0480152000000010"  # mov r0h, r64l (8B, bit 18 = dst.half, unverified bit 60)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -577,10 +634,10 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(
             [(inst.mnemonic, len(inst.raw), inst.operands) for inst in insts],
             [
-                ("mov", 4, "r0l, r64l"),
+                ("mov", 4, "r0h, r64l"),
                 ("mov", 4, "r8l, r70l"),
                 ("mov", 4, "r4l, r64l"),
-                ("mov", 8, "r0l, r64l"),
+                ("mov", 8, "r0h, r64l"),
                 ("stop", 4, ""),
             ],
         )

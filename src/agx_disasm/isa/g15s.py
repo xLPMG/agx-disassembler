@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple
 from agx_disasm.isa.base import (
     AsyncDomain,
     DecodedOperands,
+    HalfPart,
     Immediate,
     IsaProfile,
     OpcodeSpec,
@@ -130,15 +131,27 @@ def _barrier_sync(raw: bytes) -> SyncInfo:
     )
 
 
-def _short_dst_reg(raw: bytes, is_32: bool, allow_hi: bool = True) -> Register:
+def _short_dst_reg(
+    raw: bytes,
+    is_32: bool,
+    allow_hi: bool = True,
+    allow_half_bit18: bool = False,
+    allow_r64_bit19: bool = False,
+) -> Register:
     # Bit 22 selects r16+ and bit 23 r32+ (probes.high_regs: get_sr_hi, mov_imm32_hi, mov_zero_hi).
+    # On GPR mov and mov_imm32, bit 18 selects the high 16-bit half dst when is_32 is False.
+    # On mov_imm32, bit 19 selects r64+ (+64, probes.high_regs: mov_imm32_b19_*).
     dst_low = extract_bits(raw, 4, 4)
     dst_hi = extract_bits(raw, 22, 1) if (allow_hi and len(raw) >= 3) else 0
     dst_hi2 = extract_bits(raw, 23, 1) if (allow_hi and len(raw) >= 3) else 0
-    reg = dst_low | (dst_hi << 4) | (dst_hi2 << 5)
+    dst_hi3 = extract_bits(raw, 19, 1) if (allow_r64_bit19 and len(raw) >= 3) else 0
+    reg = dst_low | (dst_hi << 4) | (dst_hi2 << 5) | (dst_hi3 << 6)
     if is_32:
         return reg_r(reg, width=32)
-    return reg_r(reg, width=16, half="l")
+    half: HalfPart = "l"
+    if allow_half_bit18 and len(raw) >= 3 and extract_bits(raw, 18, 1) != 0:
+        half = "h"
+    return reg_r(reg, width=16, half=half)
 
 
 def _get_sr_length(data: bytes, offset: int) -> Optional[int]:
@@ -208,7 +221,7 @@ def _decode_mov_gpr_operands(data: bytes, offset: int) -> DecodedOperands:
         return DecodedOperands(text="")
     raw = data[offset : offset + inst_len]
     is_32 = extract_bits(raw, 3, 1) != 0
-    dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
+    dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True, allow_half_bit18=True)
     # Byte 1 is a full 8-bit half index, so this form can read r64+ (7-bit ALU source fields cannot).
     src = reg_from_half("r", raw[1], width=32 if is_32 else 16)
     return DecodedOperands(
@@ -248,10 +261,27 @@ def _decode_mov_imm8_operands(data: bytes, offset: int) -> DecodedOperands:
     )
 
 
+def _mov_imm32_length(data: bytes, offset: int) -> Optional[int]:
+    if offset + 3 > len(data):
+        return None
+    if (data[offset + 2] & 0x01) != 0:
+        return 10
+    return 8
+
+
 def _decode_mov_imm32_operands(data: bytes, offset: int) -> DecodedOperands:
-    raw = data[offset : offset + 8]
+    inst_len = _mov_imm32_length(data, offset)
+    if inst_len is None:
+        return DecodedOperands(text="")
+    raw = data[offset : offset + inst_len]
     is_32 = extract_bits(raw, 3, 1) != 0
-    dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
+    dst = _short_dst_reg(
+        raw,
+        is_32=is_32,
+        allow_hi=True,
+        allow_half_bit18=True,
+        allow_r64_bit19=True,
+    )
     imm_val = (
         extract_bits(raw, 8, 7)
         | (extract_bits(raw, 33, 4) << 7)
@@ -262,24 +292,11 @@ def _decode_mov_imm32_operands(data: bytes, offset: int) -> DecodedOperands:
         | (extract_bits(raw, 25, 7) << 25)
     )
     imm = Immediate(value=imm_val, width=32)
-    text = f"{dst.format()}, {imm.format()}"
-    # Flags seen in MPP kernels (probes.mpp_large); semantics unverified, so keep them explicit.
-    b18 = extract_bits(raw, 18, 1)
-    b19 = extract_bits(raw, 19, 1)
-    if b18 != 0:
-        text += ", b18"
-    if b19 != 0:
-        text += ", b19"
     return DecodedOperands(
-        text=text,
+        text=f"{dst.format()}, {imm.format()}",
         writes=(dst,),
         immediates=(imm,),
-        fields=(
-            ("dst", dst),
-            ("imm", imm),
-            ("b18", Immediate(value=b18, width=1)),
-            ("b19", Immediate(value=b19, width=1)),
-        ),
+        fields=(("dst", dst), ("imm", imm)),
     )
 
 
@@ -1533,43 +1550,25 @@ G15S_OPCODES = (
         value=b"\x0c\x80\x00\x01",
         length=_get_sr_length,
         kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get_sr) + probes.high_regs (mov_gpr_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov_zero_hi has no such copies) + probes.atomics (every device_atomic old value is read back from its r(N+64) return register: r64 in dev_atomic_*/atomic_simple/atomic_idx_reg, r68/r69 in atomic_ret_hp92, r80 in atomic_ret_hp96, r101 in atomic_ret_hp100) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from r68:r69 and r70:r71); odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0; 8B forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of a producer slot s = 1..3 set bit 44 + s — including s = 3 at bit 47 in atomic_wait_hp90_a6 — and s = 4..6 set bit 57 + s, and omit the wait bit after a wait instruction already drained the slot); byte-2 bits 18-21, byte-3 bits 25-26/29-31, byte-7 bit 4, and bytes 4/6 unverified",
+        provenance="probes.mpp_large (mm128x64_sg4_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get_sr) + probes.high_regs (mov_gpr_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov_zero_hi has no such copies) + probes.atomics (every device_atomic old value is read back from its r(N+64) return register: r64 in dev_atomic_*/atomic_simple/atomic_idx_reg, r68/r69 in atomic_ret_hp92, r80 in atomic_ret_hp96, r101 in atomic_ret_hp100) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from r68:r69 and r70:r71); odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0; 8B forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of a producer slot s = 1..3 set bit 44 + s — including s = 3 at bit 47 in atomic_wait_hp90_a6 — and s = 4..6 set bit 57 + s, and omit the wait bit after a wait instruction already drained the slot); byte-2 bits 18-21 (bits 18 and 21 always 0), byte-3 bits 25-26 (X = bit 20 | bits 25-26 in 0..6, correlating with adjacent mov_zero byte 3 >> 5 == X + 1) and bits 29-31 (Y in 0..5, correlating with icmp byte 7 >> 5 == Y + 1 on get_sr sr0x95 -> icmp), byte-4 (0x02 seen only in spilling kernels, 0x60/0xa0 on entry/loop-head forms), byte-5 bit 0 (seen after if_icmp loop heads), byte-6 (always 0), and byte-7 bit 4 (never seen with dst >= 32) unverified",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
         name="mov",
-        mask=b"\x0f\x80\x02\x07",
-        value=b"\x04\x80\x00\x02",
-        length=_get_sr_length,
-        kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a2 r30l, mm128x64_sg4_f32: 448e1862 r4l; 16-bit dst with byte 3 & 7 == 2, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
-        decode_operands=_decode_mov_gpr_operands,
-    ),
-    OpcodeSpec(
-        name="mov",
-        mask=b"\x0f\x80\x02\x07",
-        value=b"\x04\x80\x00\x04",
-        length=_get_sr_length,
-        kind="alu",
-        provenance="probes.mpp_large (mm128x64_sg4_f32: 54ba4004 r21l; 16-bit dst with byte 3 & 7 == 4, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
-        decode_operands=_decode_mov_gpr_operands,
-    ),
-    OpcodeSpec(
-        name="mov",
-        mask=b"\x0f\x80\x02\x07",
+        mask=b"\x0f\x80\x02\x01",
         value=b"\x04\x80\x00\x00",
         length=_get_sr_length,
         kind="alu",
-        provenance="probes.mpp_large (mm64x128_sg4_f32: 04800400 r0l, 848c1820 r8l, 44800800 r4l; mm128x64_sg4_f32 on applegpu_g16g: 0480152000000010 r0l; 16-bit dst with byte 3 & 7 == 0, decoded by analogy with the 32-bit GPR mov, sharing its 8B wait tail and unverified byte-7 bit 4; only even (low-half) sources observed; 16-bit source semantics unverified)",
+        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a2/e4a655a2 r30h; mm128x64_sg4_f32: 448e1862 r4l, 54ba4004 r21l; mm64x128_sg4_f32: 04800400 r0h, 848c1820 r8l, 44800800 r4l, b4a61522 r11h; mm128x64_sg4_f32 on applegpu_g16g: 0480152000000010 r0h) + probes.atomics (atomic_old_u16_ll/hh/lh/hl/pack_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, r64l, 148109a6 r1l, r64h, 04800da6 r0h, r64l, 04810da6 r0h, r64h, 14810da6 r1h, r64h); unified 16-bit GPR mov (byte 3 bit 0 clear, get_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the 32-bit GPR mov's 8B wait tail; byte-2 bits 19-21 (bit 21 always 0), byte-3 bits 25-26/29-31, byte-7 bit 4, and bytes 4/6 unverified",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
         name="mov_imm32",
-        mask=b"\x07\x80\x13",
+        mask=b"\x07\x80\x12",
         value=b"\x04\x80\x02",
-        length=8,
+        length=_mov_imm32_length,
         kind="alu",
-        provenance="probes.basic (mov_imm_128..0x12345678, mov_imm_multi_regs, mov_imm_f16_multi, mov_imm32_high_regs_2, st_f32_*) + probes.scoreboard (loop_load_compute) + probes.high_regs (mov_imm32_lo vs mov_imm32_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_f16: unverified bit-19 flag; k0_64x32_sg4_f16: unverified bit-18 flag)",
+        provenance="probes.basic (mov_imm_128..0x12345678, mov_imm_multi_regs, mov_imm_f16_multi, mov_imm32_high_regs_2, st_f32_*) + probes.scoreboard (loop_load_compute) + probes.high_regs (mov_imm32_lo vs mov_imm32_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd; mov_imm32_b18_lo vs mov_imm32_b18_hi/mov_imm32_b18_flag: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h; mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_u16: bit 19 = dst[7] (+64), verified by device_store across r65..r95 with b22 = 0/1; b19 = 1 with b23 = 1 for r96..r127 not emitted by the compiler) + probes.mpp_large (coop_64x128_sg4_f16: 9ca00a0000000000 r73, 0x20 and 84e00a000e000000 r72l, 0x3e0; mm128x64_sg4_f16: fca04a0000000000 r95, 0x20 and aca00a0000000000 r74, 0x20; k0_64x32_sg4_f16: 4481260000000000 r4h, 0x1); probes.high_regs mov_imm32_b19_r80_r95: bit 16 selects a 10-byte form with unverified tail bytes 8-9 (0x2020/0x2040/0x2060/0x2080/0x20a0), and 0846 sets unverified byte-4 bits 0x60",
         decode_operands=_decode_mov_imm32_operands,
     ),
     OpcodeSpec(
@@ -1596,7 +1595,7 @@ G15S_OPCODES = (
         value=b"\x03\x00\x00",
         length=4,
         kind="alu",
-        provenance="probes.basic (mov_imm_0, ld_f32_const0, probe_mov_u, mov_reg_half) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad) + probes.atomics (32-bit zero form with bit 25 zeroes the device_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic_ret_hp92, and in atomic_self_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified)",
+        provenance="probes.basic (mov_imm_0, ld_f32_const0, probe_mov_u, mov_reg_half) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad) + probes.atomics (32-bit zero form with bit 25 zeroes the device_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic_ret_hp92, and in atomic_self_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified — Metal 4.0 rejects 16-bit atomic<ushort>/atomic<half> and atomic_bool_xchg lowers to 32-bit device_atomic xchg preceded by 32-bit mov r64, 0x0)",
         decode_operands=_decode_mov_short_operands,
     ),
     OpcodeSpec(
