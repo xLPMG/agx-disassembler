@@ -15,12 +15,13 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/scoreboard.py`: Async producer/wait tracking, barrier drains, and static stall summaries.
 - `src/agx_disasm/stats.py`: Instruction and byte count histograms (`kind`, `mnemonic`, `subop`), functional mix ratios, and multi-kernel/corpus table and CSV summaries.
 - `src/agx_disasm/diff.py`: Side-by-side static metric comparison between two kernels (metadata, instruction/loop mix with kind/mnemonic/subop granularity, liveness, and stalls).
-- `src/agx_disasm/isadoc.py`: Markdown ISA reference renderer that re-decodes the committed probe corpus (`docs/data/isa_probes.json`) with the current ISA profiles and infers operand field layouts by bit-flipping real encodings.
+- `src/agx_disasm/isadoc.py`: Markdown ISA reference renderer that re-decodes the committed probe corpus (`docs/data/isa_probes.json`) with the current ISA profiles (`analyze_probe_corpus`) and infers operand field layouts by bit-flipping real encodings. Renders named sections (`render_markdown_sections`) that the static HTML reference reuses.
+- `src/agx_disasm/isasite.py` and `src/agx_disasm/site_assets/`: Static HTML reference (GitHub Pages) with one ARM-manual-style page per rule (bit-box encoding diagrams per form, field tables, examples, and provenance). The prose pages are converted from the Markdown sections, so edit their prose in `isadoc.py` only.
 - `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, `--svg`, `--out`, `--version`, and direct `.metal` compilation via `build/archive`, located by `--compiler PATH`, `AGX_ARCHIVE_BIN`, or the repository checkout). `main()` reports `ValueError`/`OSError` as a one-line `agx-disasm: error: ...` with exit code 1.
 - `tools/archive.mm`: Native Metal compiler wrapper producing `MTLBinaryArchive` files.
 - `probes/`: Differential probe families exporting `PROBES: Dict[str, Tuple[str, str]]`.
 - `scripts/`: Setup, test, probe inspection, bit-diff, offline cross-compilation (`cross_compile.py`), cross-arch diff, and coverage scripts.
-- `docs/`: Generated `isa.md` reference and its probe-byte corpus `data/isa_probes.json` (never edit `isa.md` by hand).
+- `docs/`: Generated `isa.md` reference and its probe-byte corpus `data/isa_probes.json` (never edit `isa.md` by hand). The static HTML reference is not committed: `.github/workflows/pages.yml` renders it with `--site` and deploys it to GitHub Pages.
 - `examples/`: Sample `.metal` inputs, outputs, and Python/shell usage scripts.
 - `tests/`: `unittest` suite (offline unit tests and GPU-dependent integration checks).
 - `CITATION.cff`: Citation metadata (archived with a DOI by Zenodo on each GitHub release).
@@ -40,7 +41,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 
 - **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
 - **Never run `xcrun metal` without `--no-cache` or inside a sandbox**, because it can cache broken stubs in `/var/folders/.../T/xcrun_db`. `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
-- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
+- **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc,isasite}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
 
 ## Commands
 
@@ -70,6 +71,9 @@ Run from the repository root:
 ./scripts/gen_isa_docs.py
 ./scripts/gen_isa_docs.py --collect
 
+# Render the static HTML reference offline (published on GitHub Pages)
+./scripts/gen_isa_docs.py --site build/site
+
 # Measure decode coverage across a directory of .archive files
 ./scripts/coverage.py --corpus /path/to/archives --glob '*.archive'
 
@@ -92,7 +96,7 @@ Run from the repository root:
 
 ## Documentation style
 
-User-facing text (`README.md`, `examples/README.md`, the prose that `src/agx_disasm/isadoc.py` renders into `docs/isa.md`, `provenance`/`note` strings, and CLI or script help) follows a dry technical style:
+User-facing text (`README.md`, `examples/README.md`, the prose that `src/agx_disasm/isadoc.py` and `src/agx_disasm/isasite.py` render into `docs/isa.md` and the static HTML reference, `provenance`/`note` strings, and CLI or script help) follows a dry technical style:
 
 - Use descriptive headings, never questions or teasers, and put at least one sentence between a heading and its first subheading.
 - Do not use em-dashes in prose; use commas, parentheses, colons, or separate sentences instead. The `—` placeholder for ignored bits in the `docs/isa.md` field tables (`IGNORED_ROLE`) is intentional.

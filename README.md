@@ -4,7 +4,7 @@
 
 `agx-disasm` disassembles compiled GPU compute and matrix kernels for the Apple9 GPU family (M3 and M4 series, AGX3 instruction set). It reads Metal `MTLBinaryArchive` (`.archive`) and native `.metallib` files and runs static control-flow graph (CFG), loop, register-pressure, and async stall analyses. The tool is written in pure Python 3.10+ and has no third-party dependencies.
 
-The generated [ISA reference (`docs/isa.md`)](https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md) documents every verified opcode rule with its inferred bitfield layout, example encodings, provenance, and known gaps.
+The generated [ISA reference (`docs/isa.md`)](https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md) documents every verified opcode rule with its inferred bitfield layout, example encodings, provenance, and known gaps. The [static HTML reference](https://xlpmg.github.io/agx-disassembler/) presents the same content with one page per opcode rule and a bit-box encoding diagram for each inferred form.
 
 ## Supported devices
 
@@ -112,7 +112,7 @@ The helper scripts in `scripts/` support ISA research and maintenance:
 - `diff_arches.py`: compile and compare probes across the local GPU and a remote Apple GPU (`--remote <host>`), or compare two prebuilt directories (`--dirs`).
 - `cross_compile.py`: cross-compile probes or `.metal` files offline for any `applegpu_*` slice with `metal-tt` from `Metal.xctoolchain`, producing input for `diff_arches.py --dirs` or `coverage.py`.
 - `coverage.py`: report decode coverage and the most frequent unknown prefixes across a directory of `.archive` files.
-- `gen_isa_docs.py`: regenerate the ISA reference [`docs/isa.md`](https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md) offline from the ISA rules and the committed probe bytes. The `--check` option verifies that the reference is current, and `--collect` recompiles all probes on a Metal host.
+- `gen_isa_docs.py`: regenerate the ISA reference [`docs/isa.md`](https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md) offline from the ISA rules and the committed probe bytes. The `--check` option verifies that the reference is current, `--site DIR` writes the static HTML reference to `DIR` instead, and `--collect` recompiles all probes on a Metal host. The `Pages` workflow (`.github/workflows/pages.yml`) renders the static HTML reference whenever a push to `main` changes `docs/isa.md` or the site layout and assets, and deploys it to GitHub Pages.
 
 ## Method and limitations
 

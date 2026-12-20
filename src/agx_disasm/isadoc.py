@@ -9,7 +9,7 @@ layouts are inferred by flipping each bit of real encodings and comparing the la
 
 from dataclasses import dataclass
 import json
-from typing import Dict, List, Optional, Sequence, Tuple, get_args
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, get_args
 
 from agx_disasm.decoder import DecodeResult, Instruction, decode
 from agx_disasm.isa import (
@@ -44,7 +44,7 @@ KIND_DESCRIPTIONS: Dict[str, str] = {
     "branch": "execution-mask-conditional relative branches",
     "sync": "structured control flow, scoreboard waits, and threadgroup barriers",
     "stop": "the kernel termination instruction",
-    "other": "instructions outside the other kinds",
+    "other": "instructions that fit none of the remaining kinds",
 }
 
 
@@ -75,7 +75,14 @@ class ProbeKernel:
 
 
 @dataclass(frozen=True)
-class _Hit:
+class ProbeHit:
+    """Decoded probe instruction attributed to one opcode rule.
+
+    Attributes:
+        kernel: Probe kernel containing the instruction.
+        inst: Decoded instruction.
+    """
+
     kernel: ProbeKernel
     inst: Instruction
 
@@ -190,7 +197,8 @@ def format_bit_pattern(mask: bytes, value: bytes) -> str:
     return "bits    " + "  ".join(headers).rstrip() + "\npattern " + "  ".join(patterns)
 
 
-def _join_series(items: Sequence[str]) -> str:
+def join_series(items: Sequence[str]) -> str:
+    """Join items as an English series with an Oxford comma (``a, b, and c``)."""
     if len(items) <= 2:
         return " and ".join(items)
     return f"{', '.join(items[:-1])}, and {items[-1]}"
@@ -277,7 +285,7 @@ def _anchor(rule_number: int) -> str:
     return f"rule-{rule_number}"
 
 
-def _format_example(hit: _Hit) -> str:
+def _format_example(hit: ProbeHit) -> str:
     inst = hit.inst
     text = inst.mnemonic
     if inst.operands:
@@ -314,9 +322,17 @@ def _decode_kernel(
     return result, pairs
 
 
-def _select_examples(hits: List[_Hit]) -> List[_Hit]:
-    """Pick one hit per (subop, length) form, then fill with encodings from unused probes."""
-    first_by_form: Dict[Tuple[str, int], _Hit] = {}
+def select_examples(hits: Sequence[ProbeHit]) -> List[ProbeHit]:
+    """Pick example hits for one rule.
+
+    Args:
+        hits: Probe hits of the rule in corpus order.
+
+    Returns:
+        One hit per (sub-operation, length) form, most frequent first, filled up to
+        ``MIN_EXAMPLES`` with distinct encodings from probes not yet shown.
+    """
+    first_by_form: Dict[Tuple[str, int], ProbeHit] = {}
     form_counts: Dict[Tuple[str, int], int] = {}
     for hit in hits:
         form = (hit.inst.subop, len(hit.inst.raw))
@@ -325,7 +341,7 @@ def _select_examples(hits: List[_Hit]) -> List[_Hit]:
             form_counts[form] = 0
         form_counts[form] += 1
     ordered_forms = sorted(first_by_form, key=lambda f: (-form_counts[f], f))
-    selected: List[_Hit] = []
+    selected: List[ProbeHit] = []
     seen_raw = set()
     seen_kernels = set()
     for form in ordered_forms:
@@ -683,7 +699,7 @@ def _join_ints(values: set) -> str:
     return ", ".join(parts)
 
 
-def _special_register_kernels(base: IsaProfile, hits_by_rule: List[List[_Hit]]) -> Dict[int, Dict[str, int]]:
+def _special_register_kernels(base: IsaProfile, hits_by_rule: Sequence[Sequence[ProbeHit]]) -> Dict[int, Dict[str, int]]:
     """Map each special-register ID read by ``get_sr`` probe hits to ``{kernel label: code size}``."""
     sr_kernels: Dict[int, Dict[str, int]] = {}
     for index in range(len(base.opcodes)):
@@ -706,7 +722,7 @@ def _smallest_kernel(kernels_by_label: Dict[str, int]) -> str:
 
 def _render_overview(
     base: IsaProfile,
-    hits_by_rule: List[List[_Hit]],
+    hits_by_rule: Sequence[Sequence[ProbeHit]],
 ) -> List[str]:
     """Render the architecture overview: registers, control flow, sync, and metadata.
 
@@ -913,31 +929,112 @@ def _render_overview(
     return lines
 
 
-def render_isa_markdown(
+@dataclass(frozen=True)
+class CoverageRow:
+    """Decode coverage of the probe kernels of one architecture and probe family.
+
+    Attributes:
+        arch: GPU architecture slice.
+        family: Probe family module (e.g. ``probes.basic``).
+        kernels: Number of probe kernels.
+        instructions: Number of decoded instructions.
+        total_bytes: Total ``_agc.main`` bytes.
+        decoded_bytes: Bytes covered by decoded instructions.
+        unknown_spans: Number of undecoded byte spans.
+    """
+
+    arch: str
+    family: str
+    kernels: int
+    instructions: int
+    total_bytes: int
+    decoded_bytes: int
+    unknown_spans: int
+
+
+@dataclass(frozen=True)
+class UnknownPrefix:
+    """Undecoded byte spans grouped by architecture and first two bytes.
+
+    Attributes:
+        arch: GPU architecture slice.
+        prefix: Hex string of the first two span bytes.
+        spans: Number of spans with this prefix.
+        byte_count: Total bytes in these spans.
+        example: ``family:name`` label of the first probe kernel containing such a span.
+    """
+
+    arch: str
+    prefix: str
+    spans: int
+    byte_count: int
+    example: str
+
+
+@dataclass(frozen=True)
+class IsaReference:
+    """Probe corpus re-decoded with the current ISA profiles, shared by the reference renderers.
+
+    Attributes:
+        base_arch: Architecture whose rules are documented in full.
+        base: ISA profile of ``base_arch``.
+        derived: ``(arch, override rules)`` for each derived architecture, in input order.
+        kernels: Probe kernels sorted by arch, family, and name.
+        hits_by_rule: Base-architecture probe hits per rule index of ``base``.
+        probes_by_rule: Labels of base-architecture probe kernels per rule index of ``base``.
+        coverage: Decode coverage rows sorted by arch and family.
+        unknown_prefixes: Undecoded span groups sorted by descending span count, then key.
+        total_instructions: Decoded instructions over all kernels.
+        total_bytes: ``_agc.main`` bytes over all kernels.
+        decoded_bytes: Decoded bytes over all kernels.
+        unknown_spans: Undecoded spans over all kernels.
+        invalid_branch_targets: Branch targets that do not land on an instruction boundary.
+    """
+
+    base_arch: str
+    base: IsaProfile
+    derived: Tuple[Tuple[str, Tuple[OpcodeSpec, ...]], ...]
+    kernels: Tuple[ProbeKernel, ...]
+    hits_by_rule: Tuple[Tuple[ProbeHit, ...], ...]
+    probes_by_rule: Tuple[FrozenSet[str], ...]
+    coverage: Tuple[CoverageRow, ...]
+    unknown_prefixes: Tuple[UnknownPrefix, ...]
+    total_instructions: int
+    total_bytes: int
+    decoded_bytes: int
+    unknown_spans: int
+    invalid_branch_targets: int
+
+    @property
+    def arches(self) -> Tuple[str, ...]:
+        """Return the base architecture followed by the derived architectures."""
+        names: List[str] = [self.base_arch]
+        for arch, _ in self.derived:
+            names.append(arch)
+        return tuple(names)
+
+
+def analyze_probe_corpus(
     kernels: Sequence[ProbeKernel],
     base_arch: str = "applegpu_g15s",
     derived_arches: Sequence[str] = ("applegpu_g15g", "applegpu_g15d", "applegpu_g16g", "applegpu_g16s"),
-    generator: str = "scripts/gen_isa_docs.py",
-    corpus_path: str = "docs/data/isa_probes.json",
-) -> str:
-    """Render the Markdown ISA reference.
+) -> IsaReference:
+    """Re-decode probe kernels and attribute every instruction to its opcode rule.
 
     Args:
         kernels: Probe kernels re-decoded for examples and coverage.
         base_arch: Architecture whose rules are documented in full.
         derived_arches: Architectures documented as layered on ``base_arch``.
-        generator: Command shown in the generated-file banner.
-        corpus_path: Repository-relative corpus path shown in the banner.
 
     Returns:
-        Markdown document text terminated by a newline.
+        The analyzed :class:`IsaReference`.
 
     Raises:
         ValueError: If an architecture is unknown or a derived profile does not layer on the base.
     """
     base = get_isa(base_arch)
     rule_count = len(base.opcodes)
-    hits_by_rule: List[List[_Hit]] = []
+    hits_by_rule: List[List[ProbeHit]] = []
     for _ in range(rule_count):
         hits_by_rule.append([])
     probes_by_rule: List[set] = []
@@ -983,21 +1080,154 @@ def render_isa_markdown(
                 unknown_byte_counts[unknown_key] += len(inst.raw)
                 continue
             if kernel.arch == base_arch:
-                hits_by_rule[rule_index].append(_Hit(kernel=kernel, inst=inst))
+                hits_by_rule[rule_index].append(ProbeHit(kernel=kernel, inst=inst))
                 probes_by_rule[rule_index].add(kernel.label)
 
-    lines: List[str] = []
-    derived: List[Tuple[str, List[OpcodeSpec]]] = []
-    all_arches: List[str] = [base_arch]
+    derived: List[Tuple[str, Tuple[OpcodeSpec, ...]]] = []
     for arch in derived_arches:
-        derived.append((arch, _derived_overrides(get_isa(arch), base)))
-        all_arches.append(arch)
-    lines.append(f"# Apple GPU compute ISA reference ({', '.join(all_arches)})")
-    lines.append("")
-    lines.append(
-        f"> Generated by {_code(generator)} from `src/agx_disasm/isa/` and {_code(corpus_path)}. "
-        "Do not edit by hand; regenerate after changing ISA rules or probes."
+        derived.append((arch, tuple(_derived_overrides(get_isa(arch), base))))
+
+    coverage: List[CoverageRow] = []
+    for key in sorted(coverage_rows):
+        row = coverage_rows[key]
+        coverage.append(
+            CoverageRow(
+                arch=key[0],
+                family=key[1],
+                kernels=row[0],
+                instructions=row[1],
+                total_bytes=row[2],
+                decoded_bytes=row[3],
+                unknown_spans=row[4],
+            )
+        )
+    unknown_prefixes: List[UnknownPrefix] = []
+    for unknown_key in sorted(unknown_span_counts, key=lambda k: (-unknown_span_counts[k], k)):
+        unknown_prefixes.append(
+            UnknownPrefix(
+                arch=unknown_key[0],
+                prefix=unknown_key[1],
+                spans=unknown_span_counts[unknown_key],
+                byte_count=unknown_byte_counts[unknown_key],
+                example=unknown_examples[unknown_key],
+            )
+        )
+    frozen_hits: List[Tuple[ProbeHit, ...]] = []
+    frozen_probes: List[FrozenSet[str]] = []
+    for index in range(rule_count):
+        frozen_hits.append(tuple(hits_by_rule[index]))
+        frozen_probes.append(frozenset(probes_by_rule[index]))
+    return IsaReference(
+        base_arch=base_arch,
+        base=base,
+        derived=tuple(derived),
+        kernels=tuple(ordered_kernels),
+        hits_by_rule=tuple(frozen_hits),
+        probes_by_rule=tuple(frozen_probes),
+        coverage=tuple(coverage),
+        unknown_prefixes=tuple(unknown_prefixes),
+        total_instructions=total_insts,
+        total_bytes=total_bytes,
+        decoded_bytes=total_decoded,
+        unknown_spans=total_unknown_spans,
+        invalid_branch_targets=total_bad_branches,
     )
+
+
+def rule_has_unverified_bits(spec: OpcodeSpec) -> bool:
+    """Return True if the rule's provenance records unverified bits."""
+    return "unverified" in spec.provenance
+
+
+def rule_subop_counts(hits: Sequence[ProbeHit]) -> Dict[str, int]:
+    """Count observed sub-operations of probe hits.
+
+    Args:
+        hits: Probe hits of one rule.
+
+    Returns:
+        ``{subop: count}`` for hits with a non-empty sub-operation, in first-seen order.
+    """
+    counts: Dict[str, int] = {}
+    for hit in hits:
+        if not hit.inst.subop:
+            continue
+        if hit.inst.subop not in counts:
+            counts[hit.inst.subop] = 0
+        counts[hit.inst.subop] += 1
+    return counts
+
+
+def rule_length_counts(hits: Sequence[ProbeHit]) -> Dict[int, int]:
+    """Count observed byte lengths of probe hits.
+
+    Args:
+        hits: Probe hits of one rule.
+
+    Returns:
+        ``{length: count}`` in first-seen order.
+    """
+    counts: Dict[int, int] = {}
+    for hit in hits:
+        size = len(hit.inst.raw)
+        if size not in counts:
+            counts[size] = 0
+        counts[size] += 1
+    return counts
+
+
+def rule_field_forms(reference: IsaReference, index: int) -> Tuple[FieldForm, ...]:
+    """Infer the field forms of one base rule from its probe hits.
+
+    Args:
+        reference: Analyzed probe corpus.
+        index: Rule index in ``reference.base.opcodes``.
+
+    Returns:
+        Inferred forms (empty if the rule has no probe hits).
+    """
+    hits = reference.hits_by_rule[index]
+    if not hits:
+        return ()
+    encodings: List[bytes] = []
+    for hit in hits:
+        encodings.append(hit.inst.raw)
+    return infer_field_forms(reference.base.opcodes[index], reference.base, encodings)
+
+
+def derived_provenance(reference: IsaReference, arch: str, override_count: int) -> str:
+    """Return the provenance text that a derived profile appends to every inherited rule.
+
+    Args:
+        reference: Analyzed probe corpus.
+        arch: Derived architecture name.
+        override_count: Number of override rules prepended by the derived profile.
+
+    Returns:
+        Stripped provenance suffix, or an empty string if the base profile has no rules.
+
+    Raises:
+        ValueError: If the inherited provenance does not extend the base provenance.
+    """
+    if not reference.base.opcodes:
+        return ""
+    profile = get_isa(arch)
+    inherited = profile.opcodes[override_count].provenance
+    base_provenance = reference.base.opcodes[0].provenance
+    expected_prefix = f"{base_provenance}; {arch}: "
+    if not inherited.startswith(expected_prefix):
+        raise ValueError(f"Derived profile {arch!r} rule 0 provenance does not extend {reference.base_arch!r}")
+    return inherited[len(expected_prefix) :].strip()
+
+
+def _md_intro(reference: IsaReference, generator: str, corpus_path: str, edit_notice: bool) -> List[str]:
+    lines: List[str] = []
+    lines.append(f"# Apple GPU compute ISA reference ({', '.join(reference.arches)})")
+    lines.append("")
+    banner = f"> Generated by {_code(generator)} from `src/agx_disasm/isa/` and {_code(corpus_path)}."
+    if edit_notice:
+        banner += " Do not edit by hand; regenerate after changing ISA rules or probes."
+    lines.append(banner)
     lines.append("")
     lines.append(
         "This reference lists every empirically verified opcode rule in the decoder. Each rule "
@@ -1007,10 +1237,10 @@ def render_isa_markdown(
         "and anything marked *unverified* in provenance is a known gap."
     )
     lines.append("")
-    if derived:
+    if reference.derived:
         override_total = 0
         derived_names: List[str] = []
-        for arch, overrides in derived:
+        for arch, overrides in reference.derived:
             override_total += len(overrides)
             derived_names.append(_code(arch))
         if override_total == 0:
@@ -1021,24 +1251,30 @@ def render_isa_markdown(
                 "(see [Derived architectures](#derived-architectures))"
             )
         lines.append(
-            f"Rules are documented for the base profile {_code(base_arch)}; {_join_series(derived_names)} "
-            f"{relation}."
+            f"Rules are documented for the base profile {_code(reference.base_arch)}; "
+            f"{join_series(derived_names)} {relation}."
         )
         lines.append("")
-    lines.extend(_render_overview(base, hits_by_rule))
+    return lines
+
+
+def _md_conventions(reference: IsaReference) -> List[str]:
+    lines: List[str] = []
     lines.append("## Encoding conventions")
     lines.append("")
-    lines.append("The rule entries below use the following bit numbering and matching conventions:")
+    lines.append("The rule entries use the following bit numbering and matching conventions:")
     lines.append("")
-    lines.append(f"- Instructions are variable length, aligned to {base.alignment} bytes, and little-endian.")
+    lines.append(
+        f"- Instructions are variable length, aligned to {reference.base.alignment} bytes, and little-endian."
+    )
     lines.append("- Bit `n` is bit `n % 8` of byte `n // 8` (bit 0 = LSB of byte 0), matching `extract_bits`.")
     lines.append(
-        "- Rules are tried in the order below and the **first match wins**; narrower masks precede broader ones."
+        "- Rules are tried in the order of the rule index, and the **first match wins**; narrower masks precede broader ones."
     )
     lines.append("- In prefix patterns, `0`/`1` are fixed bits and `.` bits are operands or unknown.")
     lines.append(
-        "- Examples are re-decoded from probe `_agc.main` bytes; `# family:name` names the probe in "
-        "[`probes/`](../probes)."
+        "- Examples are re-decoded from probe `_agc.main` bytes and name their probe kernel as "
+        "`family:name`; the Metal sources are in [`probes/`](../probes)."
     )
     lines.append("")
     lines.append("### Field tables")
@@ -1079,33 +1315,42 @@ def render_isa_markdown(
         "hardware ground truth. Each rule's provenance lists the supporting evidence."
     )
     lines.append("")
+    return lines
 
+
+def _md_corpus(reference: IsaReference) -> List[str]:
+    lines: List[str] = []
     lines.append("## Probe corpus")
     lines.append("")
     coverage_pct = 100.0
-    if total_bytes > 0:
-        coverage_pct = 100.0 * total_decoded / total_bytes
+    if reference.total_bytes > 0:
+        coverage_pct = 100.0 * reference.decoded_bytes / reference.total_bytes
     lines.append(
-        f"The probe corpus contains {_plural(len(ordered_kernels), 'probe kernel')} with "
-        f"{_plural(total_insts, 'decoded instruction')}. The decoder covers "
-        f"{total_decoded}/{total_bytes} bytes ({coverage_pct:.2f}%) and reports "
-        f"{_plural(total_unknown_spans, 'unknown span')} and "
-        f"{_plural(total_bad_branches, 'invalid branch target')}."
+        f"The probe corpus contains {_plural(len(reference.kernels), 'probe kernel')} with "
+        f"{_plural(reference.total_instructions, 'decoded instruction')}. The decoder covers "
+        f"{reference.decoded_bytes}/{reference.total_bytes} bytes ({coverage_pct:.2f}%) and reports "
+        f"{_plural(reference.unknown_spans, 'unknown span')} and "
+        f"{_plural(reference.invalid_branch_targets, 'invalid branch target')}."
     )
     lines.append("")
     lines.append("| arch | family | kernels | instructions | bytes | coverage | unknown spans |")
     lines.append("|---|---|---:|---:|---:|---:|---:|")
-    for key in sorted(coverage_rows):
-        row = coverage_rows[key]
+    for row in reference.coverage:
         pct = 100.0
-        if row[2] > 0:
-            pct = 100.0 * row[3] / row[2]
+        if row.total_bytes > 0:
+            pct = 100.0 * row.decoded_bytes / row.total_bytes
         lines.append(
-            f"| {_code(key[0], in_table=True)} | [{_code(key[1], in_table=True)}](../probes/{key[1].split('.')[-1]}.py) | "
-            f"{row[0]} | {row[1]} | {row[2]} | {pct:.2f}% | {row[4]} |"
+            f"| {_code(row.arch, in_table=True)} | "
+            f"[{_code(row.family, in_table=True)}](../probes/{row.family.split('.')[-1]}.py) | "
+            f"{row.kernels} | {row.instructions} | {row.total_bytes} | {pct:.2f}% | {row.unknown_spans} |"
         )
     lines.append("")
+    return lines
 
+
+def _md_rule_index(reference: IsaReference) -> List[str]:
+    base = reference.base
+    lines: List[str] = []
     lines.append("## Rule index")
     lines.append("")
     lines.append(
@@ -1115,11 +1360,11 @@ def render_isa_markdown(
     lines.append("")
     lines.append("| # | rule | kind | length | prefix mask / value | hits | probes | sub-operations |")
     lines.append("|---:|---|---|---|---|---:|---:|---|")
-    for index in range(rule_count):
+    for index in range(len(base.opcodes)):
         spec = base.opcodes[index]
         number = index + 1
         subops: List[str] = []
-        for hit in hits_by_rule[index]:
+        for hit in reference.hits_by_rule[index]:
             if hit.inst.subop and hit.inst.subop not in subops:
                 subops.append(hit.inst.subop)
         subop_text = ", ".join(sorted(subops))
@@ -1127,17 +1372,22 @@ def render_isa_markdown(
             subop_text = _md(subop_text)
         length = str(spec.length) if isinstance(spec.length, int) else "var"
         flag = ""
-        if "unverified" in spec.provenance:
+        if rule_has_unverified_bits(spec):
             flag = " ⚠"
         lines.append(
             f"| {number} | [{_code(spec.name, in_table=True)}](#{_anchor(number)}){flag} | {spec.kind} | {length} | "
-            f"{_code(spec.mask.hex(), in_table=True)} / {_code(spec.value.hex(), in_table=True)} | {len(hits_by_rule[index])} | "
-            f"{len(probes_by_rule[index])} | {subop_text} |"
+            f"{_code(spec.mask.hex(), in_table=True)} / {_code(spec.value.hex(), in_table=True)} | "
+            f"{len(reference.hits_by_rule[index])} | {len(reference.probes_by_rule[index])} | {subop_text} |"
         )
     lines.append("")
     lines.append("⚠ = provenance records unverified bits.")
     lines.append("")
+    return lines
 
+
+def _md_rules_by_kind(reference: IsaReference) -> List[str]:
+    base = reference.base
+    lines: List[str] = []
     lines.append("## Rules by kind")
     lines.append("")
     lines.append(
@@ -1148,7 +1398,7 @@ def render_isa_markdown(
     lines.append("")
     for kind in get_args(OpcodeKind):
         indices: List[int] = []
-        for index in range(rule_count):
+        for index in range(len(base.opcodes)):
             if base.opcodes[index].kind == kind:
                 indices.append(index)
         if not indices:
@@ -1158,100 +1408,98 @@ def render_isa_markdown(
         lines.append(f"The `{kind}` rules decode {KIND_DESCRIPTIONS[kind]}.")
         lines.append("")
         for index in indices:
-            spec = base.opcodes[index]
-            number = index + 1
-            hits = hits_by_rule[index]
-            lines.append(f'<a id="{_anchor(number)}"></a>')
-            lines.append("")
-            lines.append(f"#### {number}. {_code(spec.name)}")
-            lines.append("")
-            lines.append(f"- **Kind:** {spec.kind}")
-            lines.append(f"- **Length:** {_length_text(spec)}")
-            if spec.note:
-                lines.append(f"- **Note:** {_md(spec.note)}")
-            flags: List[str] = []
-            if spec.decode_operands is not None:
-                flags.append("operands")
-            if spec.decode_branch_target is not None:
-                flags.append("branch target")
-            if flags:
-                lines.append(f"- **Decodes:** {', '.join(flags)}")
-            lines.append(
-                f"- **Probe hits:** {_plural(len(hits), 'instruction')} in {_plural(len(probes_by_rule[index]), 'kernel')}"
-            )
-            if hits:
-                length_counts: Dict[int, int] = {}
-                for hit in hits:
-                    size = len(hit.inst.raw)
-                    if size not in length_counts:
-                        length_counts[size] = 0
-                    length_counts[size] += 1
-                parts: List[str] = []
-                for size in sorted(length_counts):
-                    parts.append(f"{size} B × {length_counts[size]}")
-                lines.append(f"- **Observed lengths:** {', '.join(parts)}")
-                subop_counts: Dict[str, int] = {}
-                for hit in hits:
-                    if not hit.inst.subop:
-                        continue
-                    if hit.inst.subop not in subop_counts:
-                        subop_counts[hit.inst.subop] = 0
-                    subop_counts[hit.inst.subop] += 1
-                if subop_counts:
-                    ordered = sorted(subop_counts, key=lambda s: (-subop_counts[s], s))
-                    parts = []
-                    for subop in ordered:
-                        parts.append(f"{_code(subop)} × {subop_counts[subop]}")
-                    lines.append(f"- **Sub-operations:** {', '.join(parts)}")
-            lines.append("")
-            lines.append("```text")
-            lines.append(format_bit_pattern(spec.mask, spec.value))
-            lines.append("```")
-            lines.append("")
-            if hits:
-                encodings: List[bytes] = []
-                for hit in hits:
-                    encodings.append(hit.inst.raw)
-                forms = infer_field_forms(spec, base, encodings)
-                lines.append("Fields:")
-                lines.append("")
-                for form in forms[:MAX_FIELD_FORMS]:
-                    sample_text = _plural(form.encodings, "encoding")
-                    if form.sampled != form.encodings:
-                        sample_text = f"{sample_text}, {form.sampled} flipped"
-                    lines.append(f"- {_code(form.key)} ({sample_text})")
-                    lines.append("")
-                    lines.append("  | bits | field |")
-                    lines.append("  |---|---|")
-                    for field_range in form.ranges:
-                        bits = str(field_range.lo)
-                        if field_range.hi != field_range.lo:
-                            bits = f"{field_range.lo}..{field_range.hi}"
-                        role = field_range.role
-                        if role != IGNORED_ROLE:
-                            role = _code(role, in_table=True)
-                        lines.append(f"  | {bits} | {role} |")
-                    lines.append("")
-                if len(forms) > MAX_FIELD_FORMS:
-                    omitted: List[str] = []
-                    for form in forms[MAX_FIELD_FORMS:]:
-                        omitted.append(f"{_code(form.key)} ({form.encodings})")
-                    lines.append(f"Other forms: {', '.join(omitted)}.")
-                    lines.append("")
-            if hits:
-                lines.append("Examples:")
-                lines.append("")
-                lines.append("```text")
-                for hit in _select_examples(hits):
-                    lines.append(_format_example(hit).rstrip())
-                lines.append("```")
-                lines.append("")
-            lines.append("Provenance:")
-            lines.append("")
-            for item in split_provenance(spec.provenance):
-                lines.append(f"- {_md(item)}")
-            lines.append("")
+            lines.extend(_md_rule_entry(reference, index))
+    return lines
 
+
+def _md_rule_entry(reference: IsaReference, index: int) -> List[str]:
+    spec = reference.base.opcodes[index]
+    number = index + 1
+    hits = reference.hits_by_rule[index]
+    lines: List[str] = []
+    lines.append(f'<a id="{_anchor(number)}"></a>')
+    lines.append("")
+    lines.append(f"#### {number}. {_code(spec.name)}")
+    lines.append("")
+    lines.append(f"- **Kind:** {spec.kind}")
+    lines.append(f"- **Length:** {_length_text(spec)}")
+    if spec.note:
+        lines.append(f"- **Note:** {_md(spec.note)}")
+    flags: List[str] = []
+    if spec.decode_operands is not None:
+        flags.append("operands")
+    if spec.decode_branch_target is not None:
+        flags.append("branch target")
+    if flags:
+        lines.append(f"- **Decodes:** {', '.join(flags)}")
+    lines.append(
+        f"- **Probe hits:** {_plural(len(hits), 'instruction')} in "
+        f"{_plural(len(reference.probes_by_rule[index]), 'kernel')}"
+    )
+    if hits:
+        length_counts = rule_length_counts(hits)
+        parts: List[str] = []
+        for size in sorted(length_counts):
+            parts.append(f"{size} B × {length_counts[size]}")
+        lines.append(f"- **Observed lengths:** {', '.join(parts)}")
+        subop_counts = rule_subop_counts(hits)
+        if subop_counts:
+            ordered = sorted(subop_counts, key=lambda s: (-subop_counts[s], s))
+            parts = []
+            for subop in ordered:
+                parts.append(f"{_code(subop)} × {subop_counts[subop]}")
+            lines.append(f"- **Sub-operations:** {', '.join(parts)}")
+    lines.append("")
+    lines.append("```text")
+    lines.append(format_bit_pattern(spec.mask, spec.value))
+    lines.append("```")
+    lines.append("")
+    if hits:
+        forms = rule_field_forms(reference, index)
+        lines.append("Fields:")
+        lines.append("")
+        for form in forms[:MAX_FIELD_FORMS]:
+            sample_text = _plural(form.encodings, "encoding")
+            if form.sampled != form.encodings:
+                sample_text = f"{sample_text}, {form.sampled} flipped"
+            lines.append(f"- {_code(form.key)} ({sample_text})")
+            lines.append("")
+            lines.append("  | bits | field |")
+            lines.append("  |---|---|")
+            for field_range in form.ranges:
+                bits = str(field_range.lo)
+                if field_range.hi != field_range.lo:
+                    bits = f"{field_range.lo}..{field_range.hi}"
+                role = field_range.role
+                if role != IGNORED_ROLE:
+                    role = _code(role, in_table=True)
+                lines.append(f"  | {bits} | {role} |")
+            lines.append("")
+        if len(forms) > MAX_FIELD_FORMS:
+            omitted: List[str] = []
+            for form in forms[MAX_FIELD_FORMS:]:
+                omitted.append(f"{_code(form.key)} ({form.encodings})")
+            lines.append(f"Other forms: {', '.join(omitted)}.")
+            lines.append("")
+        lines.append("Examples:")
+        lines.append("")
+        lines.append("```text")
+        for hit in select_examples(hits):
+            lines.append(_format_example(hit).rstrip())
+        lines.append("```")
+        lines.append("")
+    lines.append("Provenance:")
+    lines.append("")
+    for item in split_provenance(spec.provenance):
+        lines.append(f"- {_md(item)}")
+    lines.append("")
+    return lines
+
+
+def _md_known_unknowns(reference: IsaReference) -> List[str]:
+    base = reference.base
+    rule_count = len(base.opcodes)
+    lines: List[str] = []
     lines.append("## Known unknowns")
     lines.append("")
     lines.append(
@@ -1284,7 +1532,7 @@ def render_isa_markdown(
     lines.append("")
     any_unhit = False
     for index in range(rule_count):
-        if hits_by_rule[index]:
+        if reference.hits_by_rule[index]:
             continue
         any_unhit = True
         spec = base.opcodes[index]
@@ -1299,7 +1547,7 @@ def render_isa_markdown(
         "verified name and print as `sr0xNN`."
     )
     lines.append("")
-    sr_kernels = _special_register_kernels(base, hits_by_rule)
+    sr_kernels = _special_register_kernels(base, reference.hits_by_rule)
     unnamed_ids: List[int] = []
     for sr_id in sorted(sr_kernels):
         if sr_id not in SR_NAMES:
@@ -1317,60 +1565,121 @@ def render_isa_markdown(
     lines.append("")
     lines.append("### Undecoded byte spans")
     lines.append("")
-    if not unknown_span_counts:
+    if not reference.unknown_prefixes:
         lines.append("None: every probe kernel decodes completely.")
     else:
         lines.append("| arch | first 2 bytes | spans | bytes | example probe |")
         lines.append("|---|---|---:|---:|---|")
-        ordered_keys = sorted(unknown_span_counts, key=lambda k: (-unknown_span_counts[k], k))
-        for unknown_key in ordered_keys[:MAX_UNKNOWN_PREFIXES]:
+        for unknown in reference.unknown_prefixes[:MAX_UNKNOWN_PREFIXES]:
             lines.append(
-                f"| {_code(unknown_key[0], in_table=True)} | {_code(unknown_key[1], in_table=True)} | "
-                f"{unknown_span_counts[unknown_key]} | {unknown_byte_counts[unknown_key]} | "
-                f"{_code(unknown_examples[unknown_key], in_table=True)} |"
+                f"| {_code(unknown.arch, in_table=True)} | {_code(unknown.prefix, in_table=True)} | "
+                f"{unknown.spans} | {unknown.byte_count} | {_code(unknown.example, in_table=True)} |"
             )
     lines.append("")
+    return lines
 
-    if derived:
-        lines.append("## Derived architectures")
+
+def _md_derived(reference: IsaReference) -> List[str]:
+    rule_count = len(reference.base.opcodes)
+    lines: List[str] = []
+    lines.append("## Derived architectures")
+    lines.append("")
+    lines.append(
+        "Each derived profile layers on the base profile through `derive_profile(...)`, "
+        "matching any architecture-specific override rules before the inherited rules."
+    )
+    lines.append("")
+    for arch, overrides in reference.derived:
+        lines.append(f"### {arch}")
         lines.append("")
+        if overrides:
+            override_text = f"{_plural(len(overrides), 'architecture-specific override rule')} (matched first)"
+        else:
+            override_text = "no architecture-specific overrides"
         lines.append(
-            "Each derived profile layers on the base profile through `derive_profile(...)`, "
-            "matching any architecture-specific override rules before the inherited rules."
+            f"This profile inherits all {_plural(rule_count, f'{reference.base_arch} rule')} unchanged and "
+            f"adds {override_text}."
         )
         lines.append("")
-        for arch, overrides in derived:
-            profile = get_isa(arch)
-            lines.append(f"### {arch}")
-            lines.append("")
-            if overrides:
-                override_text = f"{_plural(len(overrides), 'architecture-specific override rule')} (matched first)"
-            else:
-                override_text = "no architecture-specific overrides"
+        for spec in overrides:
             lines.append(
-                f"This profile inherits all {_plural(rule_count, f'{base_arch} rule')} unchanged and "
-                f"adds {override_text}."
+                f"- {_code(spec.name)}: {_code(spec.mask.hex())} / {_code(spec.value.hex())}, "
+                f"{_length_text(spec)}; {_md(spec.provenance)}"
             )
+        if overrides:
             lines.append("")
-            for spec in overrides:
-                lines.append(
-                    f"- {_code(spec.name)}: {_code(spec.mask.hex())} / {_code(spec.value.hex())}, "
-                    f"{_length_text(spec)}; {_md(spec.provenance)}"
-                )
-            if overrides:
-                lines.append("")
-            if rule_count > 0:
-                inherited = profile.opcodes[len(overrides)].provenance
-                base_provenance = base.opcodes[0].provenance
-                expected_prefix = f"{base_provenance}; {arch}: "
-                if not inherited.startswith(expected_prefix):
-                    raise ValueError(
-                        f"Derived profile {arch!r} rule 0 provenance does not extend {base_arch!r}"
-                    )
-                suffix = inherited[len(expected_prefix) :]
-                lines.append(f"Provenance: {_md(suffix.strip())}")
-                lines.append("")
+        if rule_count > 0:
+            lines.append(f"Provenance: {_md(derived_provenance(reference, arch, len(overrides)))}")
+            lines.append("")
+    return lines
 
-    while lines and lines[-1] == "":
-        lines.pop()
-    return "\n".join(lines) + "\n"
+
+def render_markdown_sections(
+    reference: IsaReference,
+    generator: str = "scripts/gen_isa_docs.py",
+    corpus_path: str = "docs/data/isa_probes.json",
+    edit_notice: bool = True,
+) -> Tuple[Tuple[str, str], ...]:
+    """Render the Markdown ISA reference as named top-level sections.
+
+    Section keys are ``intro``, ``overview``, ``conventions``, ``corpus``, ``index``,
+    ``rules``, ``unknowns``, and ``derived`` (only with derived architectures).
+
+    Args:
+        reference: Analyzed probe corpus.
+        generator: Command shown in the generated-file banner.
+        corpus_path: Repository-relative corpus path shown in the banner.
+        edit_notice: Append the maintainer notice against hand edits to the banner.
+
+    Returns:
+        ``(key, markdown)`` pairs in document order; each text ends with one newline.
+
+    Raises:
+        ValueError: If a derived profile's provenance does not extend the base profile.
+    """
+    sections: List[Tuple[str, List[str]]] = [
+        ("intro", _md_intro(reference, generator, corpus_path, edit_notice)),
+        ("overview", _render_overview(reference.base, reference.hits_by_rule)),
+        ("conventions", _md_conventions(reference)),
+        ("corpus", _md_corpus(reference)),
+        ("index", _md_rule_index(reference)),
+        ("rules", _md_rules_by_kind(reference)),
+        ("unknowns", _md_known_unknowns(reference)),
+    ]
+    if reference.derived:
+        sections.append(("derived", _md_derived(reference)))
+    rendered: List[Tuple[str, str]] = []
+    for key, lines in sections:
+        while lines and lines[-1] == "":
+            lines.pop()
+        rendered.append((key, "\n".join(lines) + "\n"))
+    return tuple(rendered)
+
+
+def render_isa_markdown(
+    kernels: Sequence[ProbeKernel],
+    base_arch: str = "applegpu_g15s",
+    derived_arches: Sequence[str] = ("applegpu_g15g", "applegpu_g15d", "applegpu_g16g", "applegpu_g16s"),
+    generator: str = "scripts/gen_isa_docs.py",
+    corpus_path: str = "docs/data/isa_probes.json",
+) -> str:
+    """Render the Markdown ISA reference.
+
+    Args:
+        kernels: Probe kernels re-decoded for examples and coverage.
+        base_arch: Architecture whose rules are documented in full.
+        derived_arches: Architectures documented as layered on ``base_arch``.
+        generator: Command shown in the generated-file banner.
+        corpus_path: Repository-relative corpus path shown in the banner.
+
+    Returns:
+        Markdown document text terminated by a newline.
+
+    Raises:
+        ValueError: If an architecture is unknown or a derived profile does not layer on the base.
+    """
+    reference = analyze_probe_corpus(kernels, base_arch=base_arch, derived_arches=derived_arches)
+    texts: List[str] = []
+    for _, text in render_markdown_sections(reference, generator=generator, corpus_path=corpus_path):
+        texts.append(text)
+    return "\n".join(texts)

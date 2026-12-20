@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the Markdown ISA reference (docs/isa.md) from ISA rules and probe kernels.
+"""Generate the ISA reference (docs/isa.md or the static HTML reference) from ISA rules and probe kernels.
 
 Rendering is offline: it re-decodes the committed probe corpus (docs/data/isa_probes.json)
-with the current ISA profiles. Refreshing the corpus with --collect compiles every probe and
-requires host Metal GPU access plus build/archive.
+with the current ISA profiles. With --site DIR, the script writes the static HTML reference
+(published on GitHub Pages) to DIR instead of docs/isa.md. Refreshing the corpus with --collect
+compiles every probe and requires host Metal GPU access plus build/archive.
 """
 
 import argparse
@@ -19,6 +20,7 @@ for extra in (REPO_ROOT / "src", REPO_ROOT, Path(__file__).resolve().parent):
         sys.path.insert(0, str(extra))
 
 from agx_disasm.isadoc import ProbeKernel, dump_probe_corpus, load_probe_corpus, render_isa_markdown
+from agx_disasm.isasite import render_isa_site
 
 CORPUS_PATH = REPO_ROOT / "docs" / "data" / "isa_probes.json"
 DOC_PATH = REPO_ROOT / "docs" / "isa.md"
@@ -53,7 +55,9 @@ def collect_kernels(msl: str) -> List[ProbeKernel]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate docs/isa.md from ISA rules and probe kernels.")
+    parser = argparse.ArgumentParser(
+        description="Generate docs/isa.md or the static HTML ISA reference from ISA rules and probe kernels."
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--collect",
@@ -61,6 +65,12 @@ def main() -> int:
         help="Recompile all probes (needs Metal GPU) and replace corpus entries for the host arch.",
     )
     mode.add_argument("--check", action="store_true", help="Exit 1 if docs/isa.md is out of date.")
+    mode.add_argument(
+        "--site",
+        metavar="DIR",
+        type=Path,
+        help="Write the static HTML reference to DIR instead of docs/isa.md.",
+    )
     parser.add_argument("--msl", default="4.0", help="MSL language version for --collect (default: 4.0).")
     args = parser.parse_args()
 
@@ -84,6 +94,15 @@ def main() -> int:
 
     if not existing:
         raise SystemExit(f"Missing probe corpus {CORPUS_PATH.relative_to(REPO_ROOT)}; run with --collect first")
+
+    if args.site is not None:
+        files = render_isa_site(existing)
+        for relative in sorted(files):
+            target = args.site / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(files[relative], encoding="utf-8")
+        print(f"Wrote {len(files)} files to {args.site}")
+        return 0
 
     markdown = render_isa_markdown(existing)
     if args.check:

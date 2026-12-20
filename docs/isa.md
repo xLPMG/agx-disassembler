@@ -113,13 +113,13 @@ Buffer bindings map each `[[buffer(N)]]` to the uniform registers holding its 64
 
 ## Encoding conventions
 
-The rule entries below use the following bit numbering and matching conventions:
+The rule entries use the following bit numbering and matching conventions:
 
 - Instructions are variable length, aligned to 2 bytes, and little-endian.
 - Bit `n` is bit `n % 8` of byte `n // 8` (bit 0 = LSB of byte 0), matching `extract_bits`.
-- Rules are tried in the order below and the **first match wins**; narrower masks precede broader ones.
+- Rules are tried in the order of the rule index, and the **first match wins**; narrower masks precede broader ones.
 - In prefix patterns, `0`/`1` are fixed bits and `.` bits are operands or unknown.
-- Examples are re-decoded from probe `_agc.main` bytes; `# family:name` names the probe in [`probes/`](../probes).
+- Examples are re-decoded from probe `_agc.main` bytes and name their probe kernel as `family:name`; the Metal sources are in [`probes/`](../probes).
 
 ### Field tables
 
@@ -4454,7 +4454,7 @@ Provenance:
 
 ### other
 
-The `other` rules decode instructions outside the other kinds.
+The `other` rules decode instructions that fit none of the remaining kinds.
 
 <a id="rule-2"></a>
 

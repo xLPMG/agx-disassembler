@@ -31,7 +31,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/xLPMG/agx-disassembler"
-Documentation = "https://github.com/xLPMG/agx-disassembler/blob/main/docs/isa.md"
+Documentation = "https://xlpmg.github.io/agx-disassembler/"
 Issues = "https://github.com/xLPMG/agx-disassembler/issues"
 Releases = "https://github.com/xLPMG/agx-disassembler/releases"
 
@@ -43,3 +43,6 @@ version = { attr = "agx_disasm.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agx_disasm = ["site_assets/*.css", "site_assets/*.js"]
