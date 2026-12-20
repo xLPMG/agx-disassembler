@@ -42,6 +42,8 @@ SITE_TITLE = "AGX compute ISA reference"
 AUTHOR = "Luca-Philipp Grumbach"
 COPYRIGHT_YEAR = "2026"
 DOI = "10.5281/zenodo.25418150"
+# U+FE0E requests the text glyph, so Windows and Android do not swap in a color emoji that ignores CSS color.
+TEXT_WARNING_SIGN = "\u26a0\ufe0e"
 ASSET_NAMES = ("style.css", "site.js")
 ROW_BITS = 16
 CONTROL_ROLES = ("op", "sync", "sync.raw", "text", "length", "rule")
@@ -730,7 +732,7 @@ class _SiteBuilder:
             "or endorsed by Apple.</p>"
             "</footer>\n"
             "</main>\n</div>\n</body>\n</html>\n"
-        )
+        ).replace("⚠", TEXT_WARNING_SIGN)
 
     def prose_page(self, page: _ProsePage) -> str:
         parts: List[str] = []
