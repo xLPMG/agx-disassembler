@@ -159,6 +159,10 @@ class IsaDocTests(unittest.TestCase):
                         self.assertIn(operand, labelled, f"{spec.name} in {kernel.label} @ {offset:#x}")
                 offset += length
 
+    def test_every_base_rule_has_a_summary(self) -> None:
+        for spec in G15S_ISA.opcodes:
+            self.assertTrue(spec.summary.strip(), f"Rule {spec.name!r} is missing a summary")
+
     def test_committed_reference_is_up_to_date(self) -> None:
         corpus = load_probe_corpus((REPO_ROOT / "docs" / "data" / "isa_probes.json").read_text(encoding="utf-8"))
         expected = render_isa_markdown(corpus)

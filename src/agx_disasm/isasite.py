@@ -765,11 +765,19 @@ class _SiteBuilder:
             length_text = f"{spec.length}-byte"
         else:
             length_text = "variable-length"
-        out.append(
-            f'<p class="lead">The decoder tries this {length_text} <code>{_esc(spec.kind)}</code> rule at '
-            f"position {number} of {len(base.opcodes)} in matching order.</p>"
-        )
-        out.append(f"<p>The <code>{_esc(spec.kind)}</code> rules decode {_esc(KIND_DESCRIPTIONS[spec.kind])}.</p>")
+        if spec.summary:
+            out.append(f'<p class="lead">{_esc(spec.summary)}</p>')
+            out.append(
+                f"<p>The decoder tries this {length_text} <code>{_esc(spec.kind)}</code> rule at "
+                f"position {number} of {len(base.opcodes)} in matching order. "
+                f"The <code>{_esc(spec.kind)}</code> rules decode {_esc(KIND_DESCRIPTIONS[spec.kind])}.</p>"
+            )
+        else:
+            out.append(
+                f'<p class="lead">The decoder tries this {length_text} <code>{_esc(spec.kind)}</code> rule at '
+                f"position {number} of {len(base.opcodes)} in matching order.</p>"
+            )
+            out.append(f"<p>The <code>{_esc(spec.kind)}</code> rules decode {_esc(KIND_DESCRIPTIONS[spec.kind])}.</p>")
         if spec.note:
             out.append(f"<p>{_esc(spec.note)}</p>")
         if forms:

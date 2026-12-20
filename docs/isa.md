@@ -234,6 +234,8 @@ The `alu` rules decode arithmetic, logic, comparison, conversion, special-functi
 
 #### 4. `get_sr`
 
+Reads a hardware special register (e.g., thread ID, threadgroup ID, or lane ID) into a 16-bit or 32-bit general-purpose register.
+
 - **Kind:** alu
 - **Length:** variable (`_get_sr_length`)
 - **Decodes:** operands
@@ -302,6 +304,8 @@ Provenance:
 <a id="rule-5"></a>
 
 #### 5. `mov`
+
+Copies a 32-bit general-purpose register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose register, using scoreboard slots for asynchronous synchronization.
 
 - **Kind:** alu
 - **Length:** variable (`_mov_gpr_length`)
@@ -397,6 +401,8 @@ Provenance:
 
 #### 6. `mov`
 
+Copies a 16-bit general-purpose half-register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose half-register, using scoreboard slots for asynchronous synchronization.
+
 - **Kind:** alu
 - **Length:** variable (`_mov_gpr_length`)
 - **Decodes:** operands
@@ -486,6 +492,8 @@ Provenance:
 
 #### 7. `mov_imm32`
 
+Loads a 32-bit immediate value into a 16-bit or 32-bit general-purpose register.
+
 - **Kind:** alu
 - **Length:** variable (`_mov_imm32_length`)
 - **Decodes:** operands
@@ -574,6 +582,8 @@ Provenance:
 
 #### 8. `mov_imm8`
 
+Loads a 7-bit unsigned immediate value (0 through 127) into a 16-bit or 32-bit general-purpose register (r0 through r15).
+
 - **Kind:** alu
 - **Length:** 2 bytes
 - **Decodes:** operands
@@ -613,6 +623,8 @@ Provenance:
 <a id="rule-9"></a>
 
 #### 9. `zext_u16`
+
+Zero-extends an unsigned 16-bit low half-register in place to a 32-bit general-purpose register.
 
 - **Kind:** alu
 - **Length:** 4 bytes
@@ -656,6 +668,8 @@ Provenance:
 <a id="rule-10"></a>
 
 #### 10. `mov`
+
+Zeroes a 16-bit or 32-bit general-purpose register (optionally waiting on a scoreboard slot or targeting an atomic return register) or copies from a general-purpose (r0 through r63) or uniform register.
 
 - **Kind:** alu
 - **Length:** 4 bytes
@@ -772,6 +786,8 @@ Provenance:
 
 #### 11. `bitop4_and`
 
+Computes a compact 4-byte bitwise logic operation (AND, XOR, or an unverified variant) on two 16-bit or 32-bit general-purpose registers.
+
 - **Kind:** alu
 - **Length:** 4 bytes
 - **Decodes:** operands
@@ -857,6 +873,8 @@ Provenance:
 
 #### 12. `bitop4_or`
 
+Computes a compact 4-byte bitwise logic operation (OR or an unverified variant) on two 16-bit or 32-bit general-purpose registers.
+
 - **Kind:** alu
 - **Length:** 4 bytes
 - **Decodes:** operands
@@ -923,6 +941,8 @@ Provenance:
 <a id="rule-21"></a>
 
 #### 21. `f32_alu`
+
+Computes floating-point addition, multiplication, or fused multiply-add (32-bit or mixed 16-bit operands, with optional 8-bit floating-point immediate or uniform source).
 
 - **Kind:** alu
 - **Length:** variable (`_float_alu_length`)
@@ -1124,6 +1144,8 @@ Provenance:
 
 #### 22. `f16_alu`
 
+Computes 16-bit half-precision floating-point addition, multiplication, or fused multiply-add (with optional 8-bit floating-point immediate or uniform source).
+
 - **Kind:** alu
 - **Length:** variable (`_float_alu_length`)
 - **Decodes:** operands
@@ -1313,6 +1335,8 @@ Provenance:
 
 #### 23. `iadd_isub`
 
+Computes 16-bit or 32-bit integer addition or subtraction across general-purpose registers, uniform registers, or a 7-bit immediate.
+
 - **Kind:** alu
 - **Length:** 10 bytes
 - **Decodes:** operands
@@ -1500,6 +1524,8 @@ Provenance:
 <a id="rule-24"></a>
 
 #### 24. `imad_imul`
+
+Computes 16-bit or 32-bit integer multiplication (imul) or multiply-add (imad) across general-purpose and uniform registers.
 
 - **Kind:** alu
 - **Length:** 12 bytes
@@ -1704,6 +1730,8 @@ Provenance:
 
 #### 25. `shift_extr`
 
+Computes 16-bit or 32-bit logical left shift (shl), logical right shift (shr), or bitfield extraction (bfe) by a register or 7-bit immediate.
+
 - **Kind:** alu
 - **Length:** 12 bytes
 - **Decodes:** operands
@@ -1878,6 +1906,8 @@ Provenance:
 
 #### 26. `asr`
 
+Computes a 32-bit arithmetic right shift (sign-extending) by a register or 7-bit immediate.
+
 - **Kind:** alu
 - **Length:** variable (`_asr_length`)
 - **Decodes:** operands
@@ -1989,6 +2019,8 @@ Provenance:
 <a id="rule-27"></a>
 
 #### 27. `conv`
+
+Converts between 16-bit or 32-bit floating-point values and signed or unsigned integers of matching width.
 
 - **Kind:** alu
 - **Length:** variable (`_decode_conv_27_length`)
@@ -2152,6 +2184,8 @@ Provenance:
 
 #### 28. `bitop_unary`
 
+Computes a unary bitwise operation on a 16-bit or 32-bit general-purpose register, including population count (popcount) and find-first-set (ffs).
+
 - **Kind:** alu
 - **Length:** 8 bytes
 - **Decodes:** operands
@@ -2250,6 +2284,8 @@ Provenance:
 
 #### 29. `simd_shuffle`
 
+Exchanges 32-bit register values across lanes within a simdgroup; the shuffle mode in the 32-bit control field is unverified.
+
 - **Kind:** alu
 - **Length:** 10 bytes
 - **Decodes:** operands
@@ -2295,6 +2331,8 @@ Provenance:
 <a id="rule-30"></a>
 
 #### 30. `simd_reduce`
+
+Combines 32-bit register values across lanes within a simdgroup; the reduction operator in the sub-operation and control fields is unverified.
 
 - **Kind:** alu
 - **Length:** 8 bytes
@@ -2343,6 +2381,8 @@ Provenance:
 <a id="rule-31"></a>
 
 #### 31. `sfu`
+
+Evaluates a 32-bit special function unit operation: reciprocal (rcp), reciprocal square root (rsqrt), base-2 exponential (exp2), base-2 logarithm (log2), sine pre-transform (sin\_pt), or floating-point rounding (rint, floor, ceil, and trunc).
 
 - **Kind:** alu
 - **Length:** 10 bytes
@@ -2493,6 +2533,8 @@ Provenance:
 <a id="rule-32"></a>
 
 #### 32. `bitop`
+
+Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands, with scoreboard-slot wait bits.
 
 - **Kind:** alu
 - **Length:** 10 bytes
@@ -2714,6 +2756,8 @@ Provenance:
 
 #### 33. `icmp`
 
+Compares two 16-bit or 32-bit integer or floating-point operands and updates a predicate used by subsequent execution-mask instructions.
+
 - **Kind:** alu
 - **Length:** variable (`_icmp_length`)
 - **Decodes:** operands
@@ -2925,6 +2969,8 @@ Provenance:
 
 #### 34. `icmpsel`
 
+Computes an integer minimum or maximum in the 6-byte form, or performs a compare-and-select across up to four operands in the 8-byte, 10-byte, and 14-byte forms.
+
 - **Kind:** alu
 - **Length:** variable (`_icmpsel_length`)
 - **Decodes:** operands
@@ -3132,6 +3178,8 @@ Provenance:
 
 #### 44. `alu_17`
 
+Encodes a 12-byte ALU instruction with prefix 0x17 observed in matrix and cooperative-load kernels; operation semantics are unverified.
+
 - **Kind:** alu
 - **Length:** 12 bytes
 - **Decodes:** operands
@@ -3175,6 +3223,8 @@ Provenance:
 <a id="rule-45"></a>
 
 #### 45. `alu_17_ext`
+
+Encodes a 10-byte ALU instruction with prefix 0x1707 observed in simdgroup shuffle and atomic kernels; operation semantics are unverified.
 
 - **Kind:** alu
 - **Length:** 10 bytes
@@ -3224,6 +3274,8 @@ The `mem` rules decode device, threadgroup, and local memory loads, stores, and 
 <a id="rule-13"></a>
 
 #### 13. `device_atomic`
+
+Executes an asynchronous atomic read-modify-write operation (e.g., add, exchange, compare-and-swap, or bitwise logic) in device memory, optionally returning the previous value in r(N+64) via a scoreboard slot.
 
 - **Kind:** mem
 - **Length:** 14 bytes
@@ -3424,6 +3476,8 @@ Provenance:
 
 #### 14. `threadgroup_atomic`
 
+Executes an asynchronous atomic operation in threadgroup memory; sub-operation selection within the 48-bit control field is unverified.
+
 - **Kind:** mem
 - **Length:** 12 bytes
 - **Decodes:** operands
@@ -3467,6 +3521,8 @@ Provenance:
 <a id="rule-15"></a>
 
 #### 15. `device_load`
+
+Issues an asynchronous scalar or vector load (8-bit, 16-bit, or 32-bit elements, up to four components) from device memory into general-purpose registers.
 
 - **Kind:** mem
 - **Length:** 14 bytes
@@ -3594,6 +3650,8 @@ Provenance:
 
 #### 16. `threadgroup_load`
 
+Issues an asynchronous scalar or vector load (16-bit or 32-bit elements, up to four components) from threadgroup memory into general-purpose registers.
+
 - **Kind:** mem
 - **Length:** 14 bytes
 - **Decodes:** operands
@@ -3644,6 +3702,8 @@ Provenance:
 <a id="rule-17"></a>
 
 #### 17. `device_store`
+
+Stores scalar or vector data (8-bit, 16-bit, or 32-bit elements, up to four components) from general-purpose registers to device memory.
 
 - **Kind:** mem
 - **Length:** 14 bytes
@@ -3747,6 +3807,8 @@ Provenance:
 
 #### 18. `threadgroup_store`
 
+Stores scalar or vector data (16-bit or 32-bit elements, up to four components) from general-purpose registers to threadgroup memory.
+
 - **Kind:** mem
 - **Length:** 14 bytes
 - **Decodes:** operands
@@ -3798,6 +3860,8 @@ Provenance:
 
 #### 19. `local_load`
 
+Issues an asynchronous load from per-thread local (spill) memory into general-purpose registers.
+
 - **Kind:** mem
 - **Length:** 12 bytes
 - **Decodes:** operands
@@ -3847,6 +3911,8 @@ Provenance:
 <a id="rule-20"></a>
 
 #### 20. `local_store`
+
+Stores general-purpose registers to per-thread local (spill) memory.
 
 - **Kind:** mem
 - **Length:** 10 bytes
@@ -3900,6 +3966,8 @@ The `mma` rules decode simdgroup matrix multiply-accumulate instructions.
 <a id="rule-43"></a>
 
 #### 43. `mma`
+
+Issues an asynchronous simdgroup matrix multiply-accumulate (acc.f16, acc.f32) or multiply (mul.f32) across register tiles.
 
 - **Kind:** mma
 - **Length:** 12 bytes
@@ -4001,6 +4069,8 @@ The `branch` rules decode execution-mask-conditional relative branches.
 
 #### 35. `jmp_exec_any`
 
+Branches by a signed 48-bit relative byte offset if any lane in the execution mask is active (per-thread mask semantics unverified).
+
 - **Kind:** branch
 - **Length:** 10 bytes
 - **Decodes:** operands, branch target
@@ -4040,6 +4110,8 @@ Provenance:
 <a id="rule-36"></a>
 
 #### 36. `jmp_exec_none`
+
+Branches by a signed 48-bit relative byte offset if no lane in the execution mask is active (per-thread mask semantics unverified).
 
 - **Kind:** branch
 - **Length:** 10 bytes
@@ -4086,6 +4158,8 @@ The `sync` rules decode structured control flow, scoreboard waits, and threadgro
 
 #### 3. `wait`
 
+Waits for one or more asynchronous operations tagged with scoreboard slots 1 through 6 to complete.
+
 - **Kind:** sync
 - **Length:** 2 bytes
 - **Decodes:** operands
@@ -4129,6 +4203,8 @@ Provenance:
 
 #### 37. `exec_ctrl`
 
+Encodes a 10-byte control instruction sharing the jmp\_exec\_any layout with byte-2 bit 6 clear; execution semantics are unverified.
+
 - **Kind:** sync
 - **Length:** 10 bytes
 - **Decodes:** operands
@@ -4165,6 +4241,8 @@ Provenance:
 <a id="rule-38"></a>
 
 #### 38. `if_icmp`
+
+Updates the structured control-flow execution mask for conditional branches and loop entry (if, if.not, and loop\_push); per-thread mask stack semantics are unverified.
 
 - **Kind:** sync
 - **Length:** 4 bytes
@@ -4263,6 +4341,8 @@ Provenance:
 
 #### 39. `else_icmp`
 
+Flips the active lanes of the structured control-flow execution mask for an else branch; per-thread mask stack semantics are unverified.
+
 - **Kind:** sync
 - **Length:** 4 bytes
 - **Decodes:** operands
@@ -4300,6 +4380,8 @@ Provenance:
 <a id="rule-40"></a>
 
 #### 40. `while_icmp`
+
+Updates the structured control-flow execution mask for loop continuation (while and while.not); per-thread mask stack semantics are unverified.
 
 - **Kind:** sync
 - **Length:** 4 bytes
@@ -4370,6 +4452,8 @@ Provenance:
 
 #### 41. `pop_exec`
 
+Pops the specified number of nesting levels (n) from the structured control-flow execution-mask stack; per-thread mask stack semantics are unverified.
+
 - **Kind:** sync
 - **Length:** 6 bytes
 - **Decodes:** operands
@@ -4410,6 +4494,8 @@ Provenance:
 <a id="rule-42"></a>
 
 #### 42. `threadgroup_barrier`
+
+Synchronizes execution across all threads in a threadgroup and applies optional device and threadgroup memory fences.
 
 - **Kind:** sync
 - **Length:** 6 bytes
@@ -4458,6 +4544,8 @@ The `stop` rules decode the kernel termination instruction.
 
 #### 1. `stop`
 
+Terminates execution of the compute kernel.
+
 - **Kind:** stop
 - **Length:** 4 bytes
 - **Probe hits:** 366 instructions in 366 kernels
@@ -4493,6 +4581,8 @@ The `other` rules decode instructions that fit none of the remaining kinds.
 <a id="rule-2"></a>
 
 #### 2. `nop`
+
+Performs no operation and appears as 2-byte alignment padding in the constant-program preamble.
 
 - **Kind:** other
 - **Length:** 2 bytes

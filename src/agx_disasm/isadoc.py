@@ -1481,6 +1481,9 @@ def _md_rule_entry(reference: IsaReference, index: int) -> List[str]:
     lines.append("")
     lines.append(f"#### {number}. {_code(spec.name)}")
     lines.append("")
+    if spec.summary:
+        lines.append(_md(spec.summary))
+        lines.append("")
     lines.append(f"- **Kind:** {spec.kind}")
     lines.append(f"- **Length:** {_length_text(spec)}")
     if spec.note:

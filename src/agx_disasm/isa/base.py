@@ -350,7 +350,8 @@ class OpcodeSpec:
         provenance: Reproducible probe or check verifying this rule.
         decode_operands: Optional callable ``(data, offset) -> str | DecodedOperands`` formatting operands.
         decode_branch_target: Optional callable ``(data, offset) -> Optional[int]`` returning target offset.
-        note: Optional static annotation copied to ``Instruction.note`` (e.g. ``"unconditional"``).
+        note: Optional static annotation copied to ``Instruction.note`` (e.g., ``"unconditional"``).
+        summary: Optional one-sentence description rendered in the generated ISA reference.
     """
 
     name: str
@@ -362,6 +363,7 @@ class OpcodeSpec:
     decode_operands: Optional[Callable[[bytes, int], Union[str, DecodedOperands]]] = None
     decode_branch_target: Optional[Callable[[bytes, int], Optional[int]]] = None
     note: str = ""
+    summary: str = ""
 
     def __post_init__(self) -> None:
         if not self.name:
