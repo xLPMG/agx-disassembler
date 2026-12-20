@@ -13,7 +13,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `src/agx_disasm/dataflow.py`: 16-bit half-register def-use chains, liveness/register pressure, loop summaries, DOT, and JSON formatting.
 - `src/agx_disasm/svg.py`: Pure-Python layered DAG SVG renderer for CFGs (loops, back-edges, forward skip edges, optional dataflow/stall annotations).
 - `src/agx_disasm/scoreboard.py`: Async producer/wait tracking, barrier drains, and static stall summaries.
-- `src/agx_disasm/stats.py`: Instruction and byte count histograms (`kind`, `mnemonic`, `subop`), functional mix ratios, and multi-kernel/corpus table & CSV summaries.
+- `src/agx_disasm/stats.py`: Instruction and byte count histograms (`kind`, `mnemonic`, `subop`), functional mix ratios, and multi-kernel/corpus table and CSV summaries.
 - `src/agx_disasm/diff.py`: Side-by-side static metric comparison between two kernels (metadata, instruction/loop mix with kind/mnemonic/subop granularity, liveness, and stalls).
 - `src/agx_disasm/isadoc.py`: Markdown ISA reference renderer that re-decodes the committed probe corpus (`docs/data/isa_probes.json`) with the current ISA profiles and infers operand field layouts by bit-flipping real encodings.
 - `src/agx_disasm/cli.py`: `agx-disasm` CLI (`list`, `info`, `disasm`, `stats`, `diff`, `--summary`, `--counts`, `--svg`, `--out`, `--version`, and direct `.metal` compilation via `build/archive`, located by `--compiler PATH`, `AGX_ARCHIVE_BIN`, or the repository checkout). `main()` reports `ValueError`/`OSError` as a one-line `agx-disasm: error: ...` with exit code 1.
@@ -22,7 +22,7 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - `scripts/`: Setup, test, probe inspection, bit-diff, offline cross-compilation (`cross_compile.py`), cross-arch diff, and coverage scripts.
 - `docs/`: Generated `isa.md` reference and its probe-byte corpus `data/isa_probes.json` (never edit `isa.md` by hand).
 - `examples/`: Sample `.metal` inputs, outputs, and Python/shell usage scripts.
-- `tests/`: `unittest` suite (offline unit tests + GPU-dependent integration checks).
+- `tests/`: `unittest` suite (offline unit tests and GPU-dependent integration checks).
 - `CITATION.cff`: Citation metadata (archived with a DOI by Zenodo on each GitHub release).
 
 ## Scope and rules
@@ -30,16 +30,16 @@ Instructions for AI coding agents working in `agx-disassembler`.
 - **Compute and MPP only:** Scope strictly to Apple GPU (AGX3) compute and matrix/MPP instructions. Do not build a general-purpose MSL decompiler, and ignore graphics/raster/texture/raytracing opcodes unless encountered in a target compute kernel.
 - **Compile-only probing:** Compile `.metal` probes to `MTLBinaryArchive` and extract bytes. Never patch raw machine code back into a binary archive or execute patched kernels on the GPU without explicit user approval.
 - **Empirical ground truth:** Prior art (`dougallj/applegpu`, Mesa Asahi `src/asahi`, `go-macos/metallib`) may be used for structural priors and naming, but every opcode, length rule, operand bitfield, metadata offset, and sync bit added to `src/agx_disasm/` must be verified by a reproducible differential probe in `probes/` and documented in `provenance`. Keep unverified bits explicit.
-- **ISA rule ordering:** Matching in `src/agx_disasm/isa/g15s.py` is **first-match-wins** — narrower masks must precede broader ones (e.g., `mov_imm32` before `mov_imm8`, `stop`/`get_sr` before `f16_alu`). Layer additional architectures via `derive_profile(...)`. After changing rules run `./scripts/gen_isa_docs.py` (and `--collect` after changing probes); `tests/test_isadoc.py` fails while `docs/isa.md` is stale.
+- **ISA rule ordering:** Matching in `src/agx_disasm/isa/g15s.py` is **first-match-wins**, so narrower masks must precede broader ones (e.g., `mov_imm32` before `mov_imm8`, `stop`/`get_sr` before `f16_alu`). Layer additional architectures via `derive_profile(...)`. After changing rules run `./scripts/gen_isa_docs.py` (and `--collect` after changing probes); `tests/test_isadoc.py` fails while `docs/isa.md` is stale.
 - **Zero third-party Python dependencies:** Pure Python stdlib (`>=3.10`) only. Raise `ValueError` with named context on malformed inputs or Mach-O/FlatBuffers/ISA bounds errors.
 - **Keep binaries and local paths out of git:** Never commit `.archive` or `.metallib` binaries, external corpora, or private/local hostnames and paths. Read external archives in-place via `--corpus` or `AGX_CORPUS_DIR`.
 - **Do not commit automatically** unless asked.
-- **Versioning:** `__version__` in `src/agx_disasm/__init__.py` is the single package version (read by `pyproject.toml`); keep `CITATION.cff` `version`/`date-released` in sync, and tag releases as `vX.Y.Z`. Pushing the tag runs `.github/workflows/release.yml`, which fails unless the tag matches both versions, then tests, builds, and creates the GitHub release (archived with a DOI by Zenodo). Do not add a `CHANGELOG.md`; release notes are generated on the GitHub release.
+- **Versioning:** `__version__` in `src/agx_disasm/__init__.py` is the single package version (read by `pyproject.toml`); keep `CITATION.cff` `version`/`date-released` in sync, and tag releases as `vX.Y.Z`. Pushing the tag runs `.github/workflows/release.yml`. The workflow fails unless the tag matches both versions; otherwise it tests, builds, and creates the GitHub release (archived with a DOI by Zenodo). Do not add a `CHANGELOG.md`; release notes are generated on the GitHub release.
 
 ## Toolchain and testing
 
 - **Compile `tools/archive.mm` with `/usr/bin/clang++`** (Apple Clang), not Homebrew LLVM.
-- **Never run `xcrun metal` without `--no-cache` or inside a sandbox** (can cache broken stubs in `/var/folders/.../T/xcrun_db`). `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
+- **Never run `xcrun metal` without `--no-cache` or inside a sandbox**, because it can cache broken stubs in `/var/folders/.../T/xcrun_db`. `src/agx_disasm/macho.py` parses fat/Mach-O/`MTLB` containers directly in Python and locates `metal-lipo` via `AGX_METAL_LIPO`, `xcodebuild -showComponent MetalToolchain`, or mounted `MetalToolchain` cryptexes.
 - **Offline vs GPU tests:** `tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py` run completely offline without GPU access. Live probe compiles and `tests/test_integration.py` require host Metal GPU access.
 
 ## Commands
@@ -50,13 +50,13 @@ Run from the repository root:
 # Build native archive compiler and set up offline .venv
 ./scripts/build_tools.sh
 
-# Run full test suite (unit + local GPU integration checks)
+# Run full test suite (unit tests and local GPU integration checks)
 ./scripts/check.sh
 
 # Compile and inspect a single probe
 ./scripts/probe.py --family probes.smoke --name empty --disasm --cfg
 
-# Aligned byte/bit diff between probes
+# Aligned byte and bit diff between probes
 ./scripts/diff_probes.py --family probes.smoke --names add_const_1,add_const_2
 
 # Cross-compile probes offline for any applegpu_* slice via MetalToolchain (metal-tt)
@@ -89,3 +89,13 @@ Run from the repository root:
 - Google-style docstrings (`Args` / `Returns` / `Raises`).
 - Plain, explicit Python: standard loops and `if` statements over nested comprehensions, no walrus (`:=`), no clever unpacking, and no `setdefault`/`dict.get` control-flow tricks.
 - `unittest` test suite under `tests/`.
+
+## Documentation style
+
+User-facing text (`README.md`, `examples/README.md`, the prose that `src/agx_disasm/isadoc.py` renders into `docs/isa.md`, `provenance`/`note` strings, and CLI or script help) follows a dry technical style:
+
+- Use descriptive headings, never questions or teasers, and put at least one sentence between a heading and its first subheading.
+- Do not use em-dashes in prose; use commas, parentheses, colons, or separate sentences instead. The `—` placeholder for ignored bits in the `docs/isa.md` field tables (`IGNORED_ROLE`) is intentional.
+- Keep one canonical term per concept (e.g., *instruction count histograms*, *Quick start*), and pair demonstratives with a noun (*This rule*, not *This*).
+- Write *e.g.,* and *i.e.,* with a trailing comma, use the Oxford comma, and do not start a sentence with a numeral or an acronym.
+- State mechanisms and measurements directly, without importance-signaling sentences, clichés, or anthropomorphism.

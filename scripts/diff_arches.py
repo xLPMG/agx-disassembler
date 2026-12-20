@@ -421,12 +421,12 @@ def _cov(side: SideResult) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compare compiled probes across two Apple GPU generations.")
     parser.add_argument("files", nargs="*", help="Optional .metal files to compile on both sides.")
-    parser.add_argument("--family", action="append", default=None, help="Probe module (repeatable), e.g. probes.mma.")
+    parser.add_argument("--family", action="append", default=None, help="Probe module (repeatable), e.g., probes.mma.")
     parser.add_argument("--all-families", action="store_true", help="Use every probes/*.py family.")
     parser.add_argument("--names", default=None, help="Comma-separated probe names (single --family only).")
     parser.add_argument("--entry", default="probe", help="Kernel entry point for positional .metal files ('*' = all entries).")
     parser.add_argument("--msl", default="4.0", help="MSL language version (default: 4.0).")
-    parser.add_argument("--remote", default=None, help="SSH host compiling side B (e.g. an M4 Mac).")
+    parser.add_argument("--remote", default=None, help="SSH host compiling side B (e.g., an M4 Mac).")
     parser.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR, help="Remote work dir relative to $HOME.")
     parser.add_argument("--dirs", nargs=2, metavar=("DIR_A", "DIR_B"), default=None, help="Compare precompiled archives by file name instead of compiling.")
     parser.add_argument("--glob", default="*.archive", help="Archive glob used with --dirs.")
@@ -567,7 +567,7 @@ def main() -> int:
     if metadata_diffs:
         print("differing verified metadata/preamble fields (pairs):")
         for key, count in metadata_diffs.most_common():
-            print(f"  {count:4d}  {key}  e.g. {metadata_examples[key]}")
+            print(f"  {count:4d}  {key}  example: {metadata_examples[key]}")
     else:
         print("differing verified metadata/preamble fields: none")
     if args.top > 0:

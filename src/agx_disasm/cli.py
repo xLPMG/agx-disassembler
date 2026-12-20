@@ -1027,7 +1027,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     diff_parser = subparsers.add_parser(
         "diff",
-        help="Compare static metrics of two compiled kernels or .metal sources side-by-side.",
+        help="Compare static metrics of two compiled kernels or .metal sources side by side.",
     )
     diff_parser.add_argument(
         "input_a",

@@ -84,7 +84,7 @@ def _format_diff(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Diff compiled _agc.main bytes across probes.")
     parser.add_argument("files", nargs="*", help="Two or more .metal files to compare.")
-    parser.add_argument("--family", default=None, help="Python probe module (e.g. probes.smoke).")
+    parser.add_argument("--family", default=None, help="Python probe module (e.g., probes.smoke).")
     parser.add_argument("--names", default=None, help="Comma-separated probe names within --family.")
     parser.add_argument("--entry", default="probe", help="Kernel entry point for .metal files.")
     parser.add_argument("--msl", default="4.0", help="MSL language version (default: 4.0).")

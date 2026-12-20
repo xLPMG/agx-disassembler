@@ -30,7 +30,7 @@ def main() -> int:
     src_group = parser.add_mutually_exclusive_group(required=True)
     src_group.add_argument("--file", help="Path to a .metal source file.")
     src_group.add_argument("--code", help="Inline MSL source string.")
-    src_group.add_argument("--family", help="Python probe module (e.g. probes.smoke).")
+    src_group.add_argument("--family", help="Python probe module (e.g., probes.smoke).")
 
     parser.add_argument("--name", default=None, help="Probe name inside --family.")
     parser.add_argument("--entry", default="probe", help="Kernel entry point (default: probe).")

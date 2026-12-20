@@ -365,7 +365,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--arch",
-        help="Target Metal GPU slice (e.g. applegpu_g15g, applegpu_g15d, applegpu_g15s)",
+        help="Target Metal GPU slice (e.g., applegpu_g15g, applegpu_g15d, applegpu_g15s)",
     )
     parser.add_argument(
         "--out",
@@ -379,7 +379,7 @@ def main() -> int:
     parser.add_argument(
         "--family",
         action="append",
-        help="Probe family module (e.g. probes.basic); repeatable",
+        help="Probe family module (e.g., probes.basic); repeatable",
     )
     parser.add_argument(
         "--names",

@@ -34,6 +34,18 @@ MAX_FIELD_SAMPLES = 48
 MAX_FIELD_FORMS = 6
 CONTEXT_PADDING = 16
 IGNORED_ROLE = "—"
+KIND_DESCRIPTIONS: Dict[str, str] = {
+    "alu": (
+        "arithmetic, logic, comparison, conversion, special-function, move, special-register read, "
+        "and SIMD-lane instructions"
+    ),
+    "mem": "device, threadgroup, and local memory loads, stores, and atomics",
+    "mma": "simdgroup matrix multiply-accumulate instructions",
+    "branch": "execution-mask-conditional relative branches",
+    "sync": "structured control flow, scoreboard waits, and threadgroup barriers",
+    "stop": "the kernel termination instruction",
+    "other": "instructions outside the other kinds",
+}
 
 
 @dataclass(frozen=True)
@@ -176,6 +188,12 @@ def format_bit_pattern(mask: bytes, value: bytes) -> str:
                 chars.append(".")
         patterns.append("".join(chars))
     return "bits    " + "  ".join(headers).rstrip() + "\npattern " + "  ".join(patterns)
+
+
+def _join_series(items: Sequence[str]) -> str:
+    if len(items) <= 2:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
 
 
 def split_provenance(provenance: str) -> List[str]:
@@ -577,7 +595,7 @@ def infer_field_forms(
     register/immediate switches yield ``label.kind``; width changes ``label.width``; added or
     removed fields ``label.present``; plus ``op``, ``sync``, ``sync.raw``, ``text``,
     ``length``, ``rule`` (another rule matches or the encoding becomes invalid), and ``—``
-    (ignored by the decoder). Roles that differ between encodings of a form are joined with
+    (the decoded instruction is unchanged). Roles that differ between encodings of a form are joined with
     ``" / "``.
 
     Args:
@@ -704,9 +722,10 @@ def _render_overview(
     lines.append("## Architecture overview")
     lines.append("")
     lines.append(
-        "A summary of the machine model the decoder assumes. Tables are generated from the ISA "
-        "profiles and probe hits; prose links to the rules whose provenance backs it. Anything "
-        "marked *unverified* is not established by this repository's probes."
+        "This section summarizes the machine model that the decoder assumes. The tables are "
+        "generated from the ISA profiles and probe hits, and the prose links to the rules whose "
+        "provenance supports each statement. Anything marked *unverified* is not established by "
+        "this repository's probes."
     )
     lines.append("")
 
@@ -725,11 +744,11 @@ def _render_overview(
     )
     lines.append("")
     lines.append(
-        "- `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots "
-        "(`rNl` = slot 2N, `rNh` = slot 2N+1); dataflow and liveness are tracked per half slot."
+        "- The `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots "
+        "(`rNl` = slot 2N, `rNh` = slot 2N+1). Dataflow and liveness analyses track each half slot."
     )
     lines.append(
-        "- The number of registers a kernel allocates is reported by its metadata (`gpr_count`, "
+        "- Kernel metadata reports the number of registers that a kernel allocates (`gpr_count` and "
         "`uniform_reg_count`; see [Per-kernel metadata](#per-kernel-metadata)). Architectural "
         "register-file sizes are *unverified*; each rule's field table shows which register "
         "numbers its encoding can address."
@@ -747,8 +766,9 @@ def _render_overview(
     for sr_id in sr_kernels:
         sr_ids.add(sr_id)
     lines.append(
-        "Special-register IDs read by probe kernels. The example is the smallest probe reading the "
-        "register; its Metal source in [`probes/`](../probes) shows the matching attribute."
+        "The table lists the special-register IDs that probe kernels read. The example probe is the "
+        "smallest probe kernel that reads the register, and its Metal source in "
+        "[`probes/`](../probes) shows the matching attribute."
     )
     lines.append("")
     lines.append("| ID | name | probe kernels | example probe |")
@@ -769,10 +789,10 @@ def _render_overview(
     lines.append("### Control flow")
     lines.append("")
     lines.append(
-        "Structured control flow compiles to execution-mask instructions plus mask-conditional "
-        "branches. Their encodings, sub-operations, and branch targets are probe-verified; the "
-        "per-thread mask semantics implied by the names (prior art: `dougallj/applegpu`) are "
-        "*unverified* here."
+        "Structured control flow compiles to execution-mask instructions and mask-conditional "
+        "branches. The probes verify the encodings, sub-operations, and branch targets of these "
+        "instructions. The per-thread mask semantics that the names imply (prior art: "
+        "`dougallj/applegpu`) remain *unverified* here."
     )
     lines.append("")
     lines.append(
@@ -839,6 +859,11 @@ def _render_overview(
     lines.append("### Scoreboard and waits")
     lines.append("")
     lines.append(
+        "Async producers tag their results with scoreboard slots, and later instructions wait on "
+        "those slots before reading the results."
+    )
+    lines.append("")
+    lines.append(
         f"- {_rule_link(base, 'device_atomic')} bits 73-75 select a producer scoreboard slot: 0 "
         "discards the result, 1-6 tag the scoreboard slot that a later slot wait names."
     )
@@ -851,11 +876,11 @@ def _render_overview(
         "`SyncInfo.wait_mask` sets bit `s` for slot `s`."
     )
     lines.append(
-        "- Other producers carry no decoded slot field, and other wait bits are single verified "
-        "bits without slot numbers; which producers those waits drain is *unverified*."
+        "- Other producers carry no decoded slot field. Other wait bits are single verified bits "
+        "without slot numbers, and the producers that these waits drain are *unverified*."
     )
     lines.append("")
-    lines.append("Sync behaviour decoded in probe hits:")
+    lines.append("The following table summarizes the sync behaviour decoded in probe hits:")
     lines.append("")
     lines.append("| rule | async domains | producer slots | slot waits | hits with other waits | barriers |")
     lines.append("|---|---|---|---|---:|---|")
@@ -868,8 +893,8 @@ def _render_overview(
     lines.append("### Per-kernel metadata")
     lines.append("")
     lines.append(
-        "Resource counts come from the `__GPU_METADATA` FlatBuffer (`agx-disasm info`), not from the "
-        "instruction stream:"
+        "Resource counts come from the `__GPU_METADATA` FlatBuffer (`agx-disasm info`) rather than "
+        "from the instruction stream:"
     )
     lines.append("")
     lines.append("| field | source | meaning |")
@@ -975,11 +1000,11 @@ def render_isa_markdown(
     )
     lines.append("")
     lines.append(
-        "This reference lists every empirically verified opcode rule in the decoder, with its prefix "
-        "bit pattern, length rule, observed sub-operations, inferred operand field layouts, real "
-        "encodings taken from compiled differential probes, and the probe evidence (`provenance`) "
-        "backing it. Anything not listed "
-        "here is undecoded; anything marked *unverified* in provenance is a known gap."
+        "This reference lists every empirically verified opcode rule in the decoder. Each rule "
+        "entry gives the prefix bit pattern, length rule, observed sub-operations, inferred "
+        "operand field layouts, real encodings from compiled differential probes, and the probe "
+        "evidence (`provenance`) that supports the rule. Encodings not listed here are undecoded, "
+        "and anything marked *unverified* in provenance is a known gap."
     )
     lines.append("")
     if derived:
@@ -996,12 +1021,14 @@ def render_isa_markdown(
                 "(see [Derived architectures](#derived-architectures))"
             )
         lines.append(
-            f"Rules are documented for the base profile {_code(base_arch)}; {', '.join(derived_names)} "
+            f"Rules are documented for the base profile {_code(base_arch)}; {_join_series(derived_names)} "
             f"{relation}."
         )
         lines.append("")
     lines.extend(_render_overview(base, hits_by_rule))
     lines.append("## Encoding conventions")
+    lines.append("")
+    lines.append("The rule entries below use the following bit numbering and matching conventions:")
     lines.append("")
     lines.append(f"- Instructions are variable length, aligned to {base.alignment} bytes, and little-endian.")
     lines.append("- Bit `n` is bit `n % 8` of byte `n // 8` (bit 0 = LSB of byte 0), matching `extract_bits`.")
@@ -1017,13 +1044,13 @@ def render_isa_markdown(
     lines.append("### Field tables")
     lines.append("")
     lines.append(
-        "Field tables are inferred automatically: every non-opcode bit of up to "
-        f"{MAX_FIELD_SAMPLES} distinct probe encodings per form is flipped and the instruction is "
-        "re-decoded, comparing the labelled operand fields. A *form* groups encodings by "
+        "Each rule's field tables are inferred automatically per *form*, which groups encodings by "
         "sub-operation, byte length, and operand kinds (`r` GPR, `u` uniform, `sr` special "
-        "register, `imm` immediate or raw control value). Operands are labelled `dst`, then "
-        "sources `a`, `b`, `c`, `d` in assembly order (single-source moves use `src`; memory ops "
-        "use `data`/`base`/`idx` and atomics use `val`/`base`/`idx`)."
+        "register, and `imm` immediate or raw control value). For each form, the generator flips "
+        f"every non-opcode bit of up to {MAX_FIELD_SAMPLES} distinct probe encodings, re-decodes "
+        "the instruction, and compares the labelled operand fields. Operands are labelled `dst`, "
+        "then sources `a`, `b`, `c`, and `d` in assembly order. Single-source moves use `src`, "
+        "memory instructions use `data`/`base`/`idx`, and atomics use `val`/`base`/`idx`."
     )
     lines.append("")
     lines.append("| role | meaning |")
@@ -1042,13 +1069,14 @@ def render_isa_markdown(
     lines.append("| `length` | changes the instruction length |")
     lines.append("| `rule` | another rule matches first, or the encoding becomes invalid |")
     lines.append(
-        f"| {IGNORED_ROLE} | ignored by the decoder: unused or not yet understood (not proven unused) |"
+        f"| {IGNORED_ROLE} | leaves the decoded instruction unchanged: the bit is unused or not yet "
+        "understood (not proven unused) |"
     )
     lines.append("| `p / q` | role differs between encodings of the form (most frequent first) |")
     lines.append("")
     lines.append(
-        "These tables describe the decoder's probe-verified model, not independent hardware "
-        "ground truth; see each rule's provenance for the evidence."
+        "These tables describe the decoder's probe-verified model rather than independent "
+        "hardware ground truth. Each rule's provenance lists the supporting evidence."
     )
     lines.append("")
 
@@ -1058,10 +1086,10 @@ def render_isa_markdown(
     if total_bytes > 0:
         coverage_pct = 100.0 * total_decoded / total_bytes
     lines.append(
-        f"{_plural(len(ordered_kernels), 'probe kernel')}, "
-        f"{_plural(total_insts, 'decoded instruction')}, "
-        f"{total_decoded}/{total_bytes} bytes decoded ({coverage_pct:.2f}%), "
-        f"{_plural(total_unknown_spans, 'unknown span')}, "
+        f"The probe corpus contains {_plural(len(ordered_kernels), 'probe kernel')} with "
+        f"{_plural(total_insts, 'decoded instruction')}. The decoder covers "
+        f"{total_decoded}/{total_bytes} bytes ({coverage_pct:.2f}%) and reports "
+        f"{_plural(total_unknown_spans, 'unknown span')} and "
         f"{_plural(total_bad_branches, 'invalid branch target')}."
     )
     lines.append("")
@@ -1079,6 +1107,11 @@ def render_isa_markdown(
     lines.append("")
 
     lines.append("## Rule index")
+    lines.append("")
+    lines.append(
+        "The index lists every rule in matching order with its kind, length, prefix mask and "
+        "value, probe hit counts, and observed sub-operations."
+    )
     lines.append("")
     lines.append("| # | rule | kind | length | prefix mask / value | hits | probes | sub-operations |")
     lines.append("|---:|---|---|---|---|---:|---:|---|")
@@ -1107,6 +1140,12 @@ def render_isa_markdown(
 
     lines.append("## Rules by kind")
     lines.append("")
+    lines.append(
+        "This section groups the rules by instruction kind and keeps the matching order within "
+        "each kind. Each rule entry lists its length rule, probe hits, prefix bit pattern, "
+        "inferred field tables, example encodings, and provenance."
+    )
+    lines.append("")
     for kind in get_args(OpcodeKind):
         indices: List[int] = []
         for index in range(rule_count):
@@ -1115,6 +1154,8 @@ def render_isa_markdown(
         if not indices:
             continue
         lines.append(f"### {kind}")
+        lines.append("")
+        lines.append(f"The `{kind}` rules decode {KIND_DESCRIPTIONS[kind]}.")
         lines.append("")
         for index in indices:
             spec = base.opcodes[index]
@@ -1213,7 +1254,15 @@ def render_isa_markdown(
 
     lines.append("## Known unknowns")
     lines.append("")
+    lines.append(
+        "The following lists collect the gaps in the decoder's model: rule bits without probe "
+        "evidence, rules that no probe exercises, special registers without names, and "
+        "undecoded bytes."
+    )
+    lines.append("")
     lines.append("### Rules with unverified bits")
+    lines.append("")
+    lines.append("Each entry quotes the provenance item that marks bits as *unverified*.")
     lines.append("")
     any_unverified = False
     for index in range(rule_count):
@@ -1229,8 +1278,8 @@ def render_isa_markdown(
     lines.append("### Rules without probe hits")
     lines.append("")
     lines.append(
-        "These rules never match inside probe `_agc.main` code: their evidence lies elsewhere "
-        "(e.g. preamble padding, external corpora) or they are shadowed by earlier rules."
+        "These rules never match inside probe `_agc.main` code. Their evidence lies elsewhere "
+        "(e.g., preamble padding or external corpora), or earlier rules shadow them."
     )
     lines.append("")
     any_unhit = False
@@ -1246,8 +1295,8 @@ def render_isa_markdown(
     lines.append("### Unnamed special registers")
     lines.append("")
     lines.append(
-        "Special-register IDs that probe kernels read with `get_sr` but that have no verified name; "
-        "they print as `sr0xNN`."
+        "Probe kernels read the following special-register IDs with `get_sr`, but the IDs have no "
+        "verified name and print as `sr0xNN`."
     )
     lines.append("")
     sr_kernels = _special_register_kernels(base, hits_by_rule)
@@ -1285,6 +1334,11 @@ def render_isa_markdown(
     if derived:
         lines.append("## Derived architectures")
         lines.append("")
+        lines.append(
+            "Each derived profile layers on the base profile through `derive_profile(...)`, "
+            "matching any architecture-specific override rules before the inherited rules."
+        )
+        lines.append("")
         for arch, overrides in derived:
             profile = get_isa(arch)
             lines.append(f"### {arch}")
@@ -1293,7 +1347,10 @@ def render_isa_markdown(
                 override_text = f"{_plural(len(overrides), 'architecture-specific override rule')} (matched first)"
             else:
                 override_text = "no architecture-specific overrides"
-            lines.append(f"Inherits all {_plural(rule_count, f'{base_arch} rule')} unchanged, with {override_text}.")
+            lines.append(
+                f"This profile inherits all {_plural(rule_count, f'{base_arch} rule')} unchanged and "
+                f"adds {override_text}."
+            )
             lines.append("")
             for spec in overrides:
                 lines.append(
