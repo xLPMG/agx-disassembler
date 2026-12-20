@@ -89,6 +89,7 @@ class IsaSiteTests(unittest.TestCase):
         )
         files = render_isa_site([kernel], repo_url="https://example.test/repo")
         self.assertIn('id="form-1"', files["rules/stop.html"])
+        self.assertIn("<td><code>fixed</code></td><td>matched prefix:", files["rules/stop.html"])
         self.assertIn('id="prefix-pattern"', files["rules/nop.html"])
         self.assertIn("probes.synthetic:k", files["rules/stop.html"])
 

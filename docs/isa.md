@@ -126,11 +126,11 @@ The rule entries use the following bit numbering and matching conventions:
 
 ### Field tables
 
-Each rule's field tables are inferred automatically per *form*, which groups encodings by sub-operation, byte length, and operand kinds (`r` GPR, `u` uniform, `sr` special register, and `imm` immediate or raw control value). For each form, the generator flips every non-opcode bit of up to 48 distinct probe encodings, re-decodes the instruction, and compares the labelled operand fields. Operands are labelled `dst`, then sources `a`, `b`, `c`, and `d` in assembly order. Single-source moves use `src`, memory instructions use `data`/`base`/`idx`, and atomics use `val`/`base`/`idx`.
+Each rule's field tables are inferred automatically per *form*, which groups encodings by sub-operation, byte length, and operand kinds (`r` GPR, `u` uniform, `sr` special register, and `imm` immediate or raw control value). For each form, the generator flips every unmasked bit of up to 48 distinct probe encodings, re-decodes the instruction, and compares the labelled operand fields. Operands are labelled `dst`, then sources `a`, `b`, `c`, and `d` in assembly order. Single-source moves use `src`, memory instructions use `data`/`base`/`idx`, and atomics use `val`/`base`/`idx`.
 
 | role | meaning |
 |---|---|
-| `opcode` | fixed by the rule's prefix mask |
+| `fixed` | matched by the rule's prefix mask (includes opcode bits, form-selecting bits, and bits observed with only one value) |
 | `x[i..j]` | bits `i..j` of field `x`'s value; `r`/`u` registers count 16-bit halves (`rNl` = 2N, `rNh` = 2N+1), so `[1..]` fields encode 32-bit register numbers |
 | `x.kind` | switches `x` between register files or register and immediate |
 | `x.width` | changes `x`'s bit width or vector count |
@@ -140,7 +140,7 @@ Each rule's field tables are inferred automatically per *form*, which groups enc
 | `text` | changes only the printed text (an unlabelled flag) |
 | `length` | changes the instruction length |
 | `rule` | another rule matches first, or the encoding becomes invalid |
-| — | leaves the decoded instruction unchanged: the bit is unused or not yet understood (not proven unused) |
+| — | leaves the decoded instruction unchanged: the bit is unused, not yet understood, or an unmasked opcode or flag bit (not proven unused) |
 | `p / q` | role differs between encodings of the form (most frequent first) |
 
 These tables describe the decoder's probe-verified model rather than independent hardware ground truth. Each rule's provenance lists the supporting evidence.
@@ -251,34 +251,34 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, src.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `src[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | — |
-  | 19..21 | `opcode` |
+  | 19..21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24..28 | `opcode` |
+  | 24..28 | `fixed` |
   | 29..31 | — |
 
 - `get_sr · 8 B · dst:r src:sr` (12 encodings)
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, src.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `src[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | — |
-  | 19..21 | `opcode` |
+  | 19..21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24..28 | `opcode` |
+  | 24..28 | `fixed` |
   | 29..63 | — |
 
 Examples:
@@ -320,20 +320,20 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `dst[1..4]` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..14 | `src[1..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `sync.raw` |
   | 20 | `sync` |
-  | 21 | `opcode` |
+  | 21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24 | `opcode` |
+  | 24 | `fixed` |
   | 25..26 | `sync / rule` |
-  | 27..28 | `opcode` |
+  | 27..28 | `fixed` |
   | 29 | `sync` |
   | 30..31 | `sync / rule` |
 
@@ -341,20 +341,20 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `dst[1..4]` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..14 | `src[1..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `sync.raw` |
   | 20 | `sync / rule` |
-  | 21 | `opcode` |
+  | 21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24 | `opcode` |
+  | 24 | `fixed` |
   | 25..26 | `sync / rule` |
-  | 27..28 | `opcode` |
+  | 27..28 | `fixed` |
   | 29 | `sync` |
   | 30 | `rule / sync` |
   | 31 | `sync / rule` |
@@ -414,21 +414,21 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `src[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | `dst[0]` |
   | 19 | `sync.raw` |
   | 20 | `rule / sync` |
-  | 21 | `opcode` |
+  | 21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24 | `opcode` |
+  | 24 | `fixed` |
   | 25 | `sync` |
   | 26 | `sync / rule` |
-  | 27..28 | `opcode` |
+  | 27..28 | `fixed` |
   | 29 | `sync` |
   | 30 | `rule / sync` |
   | 31 | `sync / rule` |
@@ -447,21 +447,21 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `src[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | `dst[0]` |
   | 19 | `sync.raw` |
   | 20 | `sync` |
-  | 21 | `opcode` |
+  | 21 | `fixed` |
   | 22..23 | `dst[5..6]` |
-  | 24 | `opcode` |
+  | 24 | `fixed` |
   | 25 | `sync` |
   | 26 | `sync / rule` |
-  | 27..28 | `opcode` |
+  | 27..28 | `fixed` |
   | 29..30 | `sync` |
   | 31 | `sync / rule` |
 
@@ -503,16 +503,16 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `imm[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | — |
   | 19 | `dst[7]` |
-  | 20 | `opcode` |
+  | 20 | `fixed` |
   | 21 | — |
   | 22..23 | `dst[5..6]` |
   | 24 | — |
@@ -529,16 +529,16 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `imm[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
   | 16 | `length` |
-  | 17 | `opcode` |
+  | 17 | `fixed` |
   | 18 | — |
   | 19 | `dst[7]` |
-  | 20 | `opcode` |
+  | 20 | `fixed` |
   | 21 | — |
   | 22..23 | `dst[5..6]` |
   | 24 | — |
@@ -591,11 +591,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `imm[0..6]` |
-  | 15 | `opcode` |
+  | 15 | `fixed` |
 
 Examples:
 
@@ -631,12 +631,12 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `dst[1..4], src[1..4]` |
-  | 8..20 | `opcode` |
+  | 8..20 | `fixed` |
   | 21 | — |
   | 22 | `dst[5], src[5]` |
-  | 23..31 | `opcode` |
+  | 23..31 | `fixed` |
 
 Examples:
 
@@ -674,13 +674,13 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, src.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `src.width, src[0] / src[0]` |
   | 9..14 | `src[1..6]` |
   | 15..16 | `src.kind, ctrl.present` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..21 | — |
   | 22..23 | `dst[5..6]` |
   | 24..26 | `src.kind, ctrl.present` |
@@ -691,13 +691,13 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8..14 | `src[0..6]` |
   | 15 | `src[7] / src.kind, ctrl.present` |
   | 16 | `ctrl[0] / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..21 | `ctrl[3..5]` |
   | 22..23 | `dst[5..6], ctrl[6..7]` |
   | 24 | `ctrl[8] / src.kind, ctrl.present` |
@@ -711,7 +711,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, src.width / dst.width, dst[7], src.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `src.width, src[0], ctrl.present / dst[7], src.width, src[0], ctrl.present / dst[7], src.width, src[0], ctrl.present, sync / src.width, src[0], ctrl.present, sync` |
@@ -723,7 +723,7 @@ Fields:
   | 14 | `src.width, src[6], ctrl.present / dst[7], src.width, src[6], ctrl.present / dst[7], src.width, src[6], ctrl.present, sync / src.width, src[6], ctrl.present, sync` |
   | 15 | `src.width, src[7], ctrl.present / dst[7], src.width, src[7], ctrl.present / dst[7], src.width, src[7], ctrl.present, sync / src.width, src[7], ctrl.present, sync` |
   | 16 | `src.kind / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `src.width, ctrl.present / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
   | 20 | `src.width, ctrl.present / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
   | 21 | — |
@@ -737,13 +737,13 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, src.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `src.width, src[0] / src[0]` |
   | 9..15 | `src[1..7]` |
   | 16 | `src.kind, ctrl.present` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..21 | — |
   | 22..23 | `dst[5..6]` |
   | 24..26 | `src.kind, ctrl.present` |
@@ -790,13 +790,13 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15..16 | — |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `op` |
   | 20..21 | — |
   | 22..23 | `dst[5..6]` |
@@ -808,14 +808,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..21 | `op` |
   | 22..23 | `op, dst[5..6]` |
   | 24 | — |
@@ -826,14 +826,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `op` |
   | 20..21 | — |
   | 22..23 | `dst[5..6]` |
@@ -875,14 +875,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..21 | `op` |
   | 22..23 | `op, dst[5..6]` |
   | 24 | — |
@@ -893,13 +893,13 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15..16 | — |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | `op` |
   | 20..21 | — |
   | 22..23 | `dst[5..6]` |
@@ -942,7 +942,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `a.width` |
@@ -968,7 +968,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `a.width` |
@@ -996,7 +996,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `a.width` |
@@ -1026,7 +1026,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `a.width` |
@@ -1046,7 +1046,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | `a.width` |
@@ -1071,7 +1071,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `op, dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
@@ -1142,7 +1142,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
@@ -1170,7 +1170,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -1195,7 +1195,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -1223,7 +1223,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -1246,7 +1246,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -1270,7 +1270,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3..7 | `dst[0..4]` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -1331,9 +1331,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1356,9 +1356,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1382,9 +1382,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1408,9 +1408,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1434,9 +1434,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1460,9 +1460,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1519,9 +1519,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1548,9 +1548,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1576,9 +1576,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1604,9 +1604,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1633,9 +1633,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1662,9 +1662,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1722,11 +1722,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `— / op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1750,11 +1750,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1778,11 +1778,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1807,11 +1807,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op / —` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1835,11 +1835,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -1896,11 +1896,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -1922,11 +1922,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -1949,11 +1949,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8 | `opcode` |
+  | 8 | `fixed` |
   | 9 | — |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2008,9 +2008,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2029,9 +2029,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2050,9 +2050,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2071,9 +2071,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2092,9 +2092,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2111,9 +2111,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `length` |
-  | 8..10 | `opcode` |
+  | 8..10 | `fixed` |
   | 11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2170,10 +2170,10 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..8 | — |
   | 9 | `rule` |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2192,10 +2192,10 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..8 | — |
   | 9 | `— / rule` |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2214,10 +2214,10 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..8 | — |
   | 9 | `rule` |
-  | 10 | `opcode` |
+  | 10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2267,7 +2267,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -2313,7 +2313,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
   | 8..15 | `sub[0..7]` |
   | 16 | `sync.raw` |
@@ -2362,7 +2362,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
   | 8..15 | `op` |
   | 16 | `sync.raw` |
@@ -2381,7 +2381,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
   | 8..15 | `op` |
   | 16 | `sync.raw` |
@@ -2398,7 +2398,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
   | 8..15 | `op` |
   | 16 | `sync.raw` |
@@ -2419,7 +2419,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..15 | `op` |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2435,7 +2435,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
   | 8..15 | `op` |
   | 16 | `sync.raw` |
@@ -2456,7 +2456,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7..15 | `op` |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -2512,14 +2512,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..20 | — |
   | 21 | `sync.raw` |
   | 22..23 | `dst[5..6]` |
@@ -2543,14 +2543,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..20 | — |
   | 21 | `sync.raw` |
   | 22..23 | `dst[5..6]` |
@@ -2574,14 +2574,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op, a.present, b.present` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | — |
   | 20 | `b[7]` |
   | 21 | `sync.raw` |
@@ -2603,12 +2603,12 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[7] / dst.width` |
   | 4..7 | `dst[1..4]` |
   | 8..15 | — |
   | 16 | `op, dst[7], a.present, b.present / op, a.present, b.present` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..20 | — |
   | 21 | `sync.raw` |
   | 22..23 | `dst[5..6]` |
@@ -2632,14 +2632,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width, b.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op, a.present, b.present` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19..20 | — |
   | 21 | `sync.raw` |
   | 22..23 | `dst[5..6]` |
@@ -2663,14 +2663,14 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, a.width` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
   | 9..14 | `a[1..6]` |
   | 15 | — |
   | 16 | `op` |
-  | 17..18 | `opcode` |
+  | 17..18 | `fixed` |
   | 19 | — |
   | 20 | `b[7]` |
   | 21 | `sync.raw` |
@@ -2732,7 +2732,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `op` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -2760,7 +2760,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `op` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -2787,7 +2787,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4 | `text` |
   | 5 | `text / op` |
   | 6..7 | `text` |
@@ -2823,7 +2823,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `op` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -2847,7 +2847,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `op` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -2872,7 +2872,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..3 | `opcode` |
+  | 0..3 | `fixed` |
   | 4..7 | `op` |
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
@@ -2943,7 +2943,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | `— / a.kind` |
@@ -2972,7 +2972,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
@@ -3004,7 +3004,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
@@ -3033,7 +3033,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | `— / a.kind` |
@@ -3064,7 +3064,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
@@ -3088,7 +3088,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..2 | `opcode` |
+  | 0..2 | `fixed` |
   | 3 | `dst.width, dst[0]` |
   | 4..7 | `dst[1..4]` |
   | 8 | — |
@@ -3149,7 +3149,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..8 | `opcode` |
+  | 0..8 | `fixed` |
   | 9..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -3193,7 +3193,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..10 | `opcode` |
+  | 0..10 | `fixed` |
   | 11..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -3243,7 +3243,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3269,7 +3269,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3296,7 +3296,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3321,7 +3321,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3346,7 +3346,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3372,7 +3372,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3441,7 +3441,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -3485,9 +3485,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | `rule` |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3509,9 +3509,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | `rule` |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3533,9 +3533,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | `rule` |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3557,9 +3557,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | `rule` |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3611,9 +3611,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | `rule` |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3662,9 +3662,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3686,9 +3686,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3708,9 +3708,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3764,9 +3764,9 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
-  | 9 | `opcode` |
+  | 9 | `fixed` |
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -3815,7 +3815,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -3865,7 +3865,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8..15 | — |
   | 16 | `sync.raw` |
   | 17 | `sync` |
@@ -3919,7 +3919,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
   | 9 | `op, dst.width, dst, c.present` |
   | 10..11 | — |
@@ -3944,7 +3944,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
   | 9 | `op, dst.width, dst / op, dst.width` |
   | 10..11 | — |
@@ -3963,7 +3963,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..7 | `opcode` |
+  | 0..7 | `fixed` |
   | 8 | — |
   | 9 | `op, dst.width, dst, c.present` |
   | 10..11 | — |
@@ -4018,11 +4018,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..19 | `opcode` |
+  | 0..19 | `fixed` |
   | 20..21 | `sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..71 | `rel[0..47]` |
-  | 72..79 | `opcode` |
+  | 72..79 | `fixed` |
 
 Examples:
 
@@ -4058,11 +4058,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..19 | `opcode` |
+  | 0..19 | `fixed` |
   | 20..21 | `sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..71 | `rel[0..47]` |
-  | 72..79 | `opcode` |
+  | 72..79 | `fixed` |
 
 Examples:
 
@@ -4103,7 +4103,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..9 | `opcode` |
+  | 0..9 | `fixed` |
   | 10 | `slots[0], sync / rule` |
   | 11 | `slots[1], sync / rule` |
   | 12 | `slots[2], sync / rule` |
@@ -4146,11 +4146,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..19 | `opcode` |
+  | 0..19 | `fixed` |
   | 20..21 | `ctrl[4..5]` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..71 | `raw[0..47]` |
-  | 72..79 | `opcode` |
+  | 72..79 | `fixed` |
 
 Examples:
 
@@ -4184,60 +4184,60 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8..11 | `opcode` |
+  | 8..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..19 | `opcode` |
+  | 18..19 | `fixed` |
   | 20..21 | `ctrl[12..13], sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..31 | `op, ctrl[16..23]` |
 
 - `if · 4 B · ctrl:imm` (5 encodings)
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8..11 | `opcode` |
+  | 8..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..19 | `opcode` |
+  | 18..19 | `fixed` |
   | 20..21 | `ctrl[12..13], sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..31 | `op, ctrl[16..23]` |
 
 - `loop_push · 4 B · ctrl:imm` (5 encodings)
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | `op` |
-  | 8..11 | `opcode` |
+  | 8..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..19 | `opcode` |
+  | 18..19 | `fixed` |
   | 20..21 | `ctrl[12..13], sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..31 | `op, ctrl[16..23]` |
 
 - `if_icmp · 4 B · ctrl:imm` (2 encodings)
 
   | bits | field |
   |---|---|
-  | 0..6 | `opcode` |
+  | 0..6 | `fixed` |
   | 7 | — |
-  | 8..11 | `opcode` |
+  | 8..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..19 | `opcode` |
+  | 18..19 | `fixed` |
   | 20..21 | `ctrl[12..13], sync.raw` |
-  | 22..23 | `opcode` |
+  | 22..23 | `fixed` |
   | 24..25 | `ctrl[16..17]` |
   | 26 | `ctrl[18] / op, ctrl[18]` |
   | 27..31 | `ctrl[19..23]` |
@@ -4280,7 +4280,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..15 | `opcode` |
+  | 0..15 | `fixed` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
   | 18..23 | `ctrl[10..15], sync.raw` |
@@ -4319,22 +4319,22 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..11 | `opcode` |
+  | 0..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..23 | `opcode` |
+  | 18..23 | `fixed` |
   | 24..31 | `op, ctrl[16..23]` |
 
 - `while_icmp · 4 B · ctrl:imm` (2 encodings)
 
   | bits | field |
   |---|---|
-  | 0..11 | `opcode` |
+  | 0..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..23 | `opcode` |
+  | 18..23 | `fixed` |
   | 24..25 | `ctrl[16..17]` |
   | 26 | `op, ctrl[18]` |
   | 27..31 | `ctrl[19..23]` |
@@ -4343,11 +4343,11 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..11 | `opcode` |
+  | 0..11 | `fixed` |
   | 12..15 | `ctrl[4..7]` |
   | 16 | `ctrl[8], sync.raw` |
   | 17 | `ctrl[9], sync` |
-  | 18..23 | `opcode` |
+  | 18..23 | `fixed` |
   | 24..31 | `op, ctrl[16..23]` |
 
 Examples:
@@ -4387,7 +4387,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..15 | `opcode` |
+  | 0..15 | `fixed` |
   | 16 | `sync.raw` |
   | 17 | `sync` |
   | 18..23 | `sync.raw` |
@@ -4428,7 +4428,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..23 | `opcode` |
+  | 0..23 | `fixed` |
   | 24..25 | `flags[0..1], sync.raw` |
   | 26 | `flags[2], sync.raw / flags[2], sync` |
   | 27..28 | `flags[3..4], sync.raw` |
@@ -4474,7 +4474,7 @@ Fields:
 
   | bits | field |
   |---|---|
-  | 0..31 | `opcode` |
+  | 0..31 | `fixed` |
 
 Examples:
 

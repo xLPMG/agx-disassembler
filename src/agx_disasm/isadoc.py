@@ -33,6 +33,7 @@ MAX_UNKNOWN_PREFIXES = 20
 MAX_FIELD_SAMPLES = 48
 MAX_FIELD_FORMS = 6
 CONTEXT_PADDING = 16
+FIXED_ROLE = "fixed"
 IGNORED_ROLE = "—"
 KIND_DESCRIPTIONS: Dict[str, str] = {
     "alu": (
@@ -372,7 +373,7 @@ class FieldRange:
     Attributes:
         lo: First instruction bit (inclusive).
         hi: Last instruction bit (inclusive).
-        role: Human-readable role (e.g. ``"dst[1..4]"``, ``"opcode"``, ``"b.kind"``, ``"—"``).
+        role: Human-readable role (e.g., ``"dst[1..4]"``, ``"fixed"``, ``"b.kind"``, ``"—"``).
     """
 
     lo: int
@@ -520,7 +521,7 @@ def _bit_roles(spec: OpcodeSpec, profile: IsaProfile, buf: bytes, length: int) -
         byte_index = bit // 8
         bit_mask = 1 << (bit % 8)
         if byte_index < len(spec.mask) and (spec.mask[byte_index] & bit_mask) != 0:
-            roles.append("opcode")
+            roles.append(FIXED_ROLE)
             continue
         flipped[byte_index] ^= bit_mask
         variant = bytes(flipped)
@@ -607,7 +608,7 @@ def infer_field_forms(
     """Infer per-form bitfield layouts by flipping every bit of real encodings and re-decoding.
 
     Each encoding is grouped into a form by sub-operation, byte length, and labelled operand
-    kinds. Every non-opcode bit is flipped and the re-decoded fields are compared with the
+    kinds. Every unmasked bit is flipped and the re-decoded fields are compared with the
     original: a single-bit change in a field value yields ``label[k]``; register file or
     register/immediate switches yield ``label.kind``; width changes ``label.width``; added or
     removed fields ``label.present``; plus ``op``, ``sync``, ``sync.raw``, ``text``,
@@ -1339,7 +1340,7 @@ def _md_conventions(reference: IsaReference) -> List[str]:
         "Each rule's field tables are inferred automatically per *form*, which groups encodings by "
         "sub-operation, byte length, and operand kinds (`r` GPR, `u` uniform, `sr` special "
         "register, and `imm` immediate or raw control value). For each form, the generator flips "
-        f"every non-opcode bit of up to {MAX_FIELD_SAMPLES} distinct probe encodings, re-decodes "
+        f"every unmasked bit of up to {MAX_FIELD_SAMPLES} distinct probe encodings, re-decodes "
         "the instruction, and compares the labelled operand fields. Operands are labelled `dst`, "
         "then sources `a`, `b`, `c`, and `d` in assembly order. Single-source moves use `src`, "
         "memory instructions use `data`/`base`/`idx`, and atomics use `val`/`base`/`idx`."
@@ -1347,7 +1348,10 @@ def _md_conventions(reference: IsaReference) -> List[str]:
     lines.append("")
     lines.append("| role | meaning |")
     lines.append("|---|---|")
-    lines.append("| `opcode` | fixed by the rule's prefix mask |")
+    lines.append(
+        f"| `{FIXED_ROLE}` | matched by the rule's prefix mask (includes opcode bits, "
+        "form-selecting bits, and bits observed with only one value) |"
+    )
     lines.append(
         "| `x[i..j]` | bits `i..j` of field `x`'s value; `r`/`u` registers count 16-bit halves "
         "(`rNl` = 2N, `rNh` = 2N+1), so `[1..]` fields encode 32-bit register numbers |"
@@ -1361,8 +1365,8 @@ def _md_conventions(reference: IsaReference) -> List[str]:
     lines.append("| `length` | changes the instruction length |")
     lines.append("| `rule` | another rule matches first, or the encoding becomes invalid |")
     lines.append(
-        f"| {IGNORED_ROLE} | leaves the decoded instruction unchanged: the bit is unused or not yet "
-        "understood (not proven unused) |"
+        f"| {IGNORED_ROLE} | leaves the decoded instruction unchanged: the bit is unused, not yet "
+        "understood, or an unmasked opcode or flag bit (not proven unused) |"
     )
     lines.append("| `p / q` | role differs between encodings of the form (most frequent first) |")
     lines.append("")

@@ -123,11 +123,11 @@ class IsaDocTests(unittest.TestCase):
         self.assertEqual(
             forms[0].ranges,
             (
-                FieldRange(lo=0, hi=2, role="opcode"),
+                FieldRange(lo=0, hi=2, role="fixed"),
                 FieldRange(lo=3, hi=3, role="dst.width"),
                 FieldRange(lo=4, hi=7, role="dst[1..4]"),
                 FieldRange(lo=8, hi=14, role="imm[0..6]"),
-                FieldRange(lo=15, hi=15, role="opcode"),
+                FieldRange(lo=15, hi=15, role="fixed"),
             ),
         )
 

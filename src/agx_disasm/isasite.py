@@ -17,6 +17,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 from agx_disasm import __version__
 from agx_disasm.isa import IsaProfile, OpcodeSpec
 from agx_disasm.isadoc import (
+    FIXED_ROLE,
     IGNORED_ROLE,
     KIND_DESCRIPTIONS,
     MAX_FIELD_FORMS,
@@ -62,7 +63,8 @@ DIAGRAM_LAYOUT = (
 FORM_CAPTION = (
     f"{DIAGRAM_LAYOUT} Fixed prefix bits print their value, and every other cell names its field. A "
     "<code>+N</code> marker counts further fields that the same bits affect. The bar under each cell marks "
-    f"the role: {_swatch('f-fixed')}fixed prefix bits, {_swatch('f-operand')}operand fields, "
+    f"the role: {_swatch('f-fixed')}fixed prefix bits (opcode and constant bits matched by the rule), "
+    f"{_swatch('f-operand')}operand fields, "
     f"{_swatch('f-control')}control bits (sub-operation, sync, printed text, length, or rule selection), "
     f"{_swatch('f-mixed')}bits whose role differs between encodings, and {_swatch('f-ignored')}bits that "
     "leave the decoded instruction unchanged. The table below the diagram lists the bit range and role of "
@@ -391,7 +393,7 @@ def _repo_link(repo_url: str, path: str) -> str:
 
 
 def _role_class(role: str) -> str:
-    if role == "opcode":
+    if role == FIXED_ROLE:
         return "f-fixed"
     if role == IGNORED_ROLE:
         return "f-ignored"
@@ -437,10 +439,10 @@ def describe_role(role: str) -> str:
     Returns:
         Plain-text description.
     """
-    if role == "opcode":
-        return "fixed by the rule's prefix mask"
+    if role == FIXED_ROLE:
+        return "matched by the rule's prefix mask (includes opcode bits and bits observed with only one value)"
     if role == IGNORED_ROLE:
-        return "leaves the decoded instruction unchanged (unused or not yet understood)"
+        return "leaves the decoded instruction unchanged (unused, not yet understood, or an unmasked opcode or flag bit)"
     if " / " in role:
         return "role differs between encodings of the form (most frequent first)"
     parts: List[str] = []
@@ -469,7 +471,7 @@ def _prefix_ranges(spec: OpcodeSpec) -> Tuple[FieldRange, ...]:
     for bit in range(1, len(fixed) + 1):
         if bit < len(fixed) and fixed[bit] == fixed[start]:
             continue
-        role = "opcode" if fixed[start] else ""
+        role = FIXED_ROLE if fixed[start] else ""
         ranges.append(FieldRange(lo=start, hi=bit - 1, role=role))
         start = bit
     return tuple(ranges)
@@ -502,7 +504,7 @@ def encoding_diagram(spec: OpcodeSpec, bit_count: int, ranges: Sequence[FieldRan
     """Render an encoding diagram, 16 bits per row with the highest bit on the left.
 
     Each row is one little-endian halfword, starting with bits 15..0, so the first row holds the
-    opcode bits. A narrow gap column separates the two bytes of a row. Fixed prefix bits print
+    leading prefix bits. A narrow gap column separates the two bytes of a row. Fixed prefix bits print
     their value in individual cells; every other range spans one cell labelled with its field
     names and marked with a role bar.
 
@@ -543,7 +545,7 @@ def encoding_diagram(spec: OpcodeSpec, bit_count: int, ranges: Sequence[FieldRan
                 out.append('<td class="byte-gap"></td>')
                 gap_done = True
             fixed = None
-            if field_range.role == "opcode":
+            if field_range.role == FIXED_ROLE:
                 fixed = _fixed_bits(spec, lo, hi)
             if fixed is not None:
                 for offset in range(len(fixed)):
@@ -578,11 +580,13 @@ def _field_table(spec: OpcodeSpec, ranges: Sequence[FieldRange]) -> str:
     for field_range in ranges:
         bits = str(field_range.lo) if field_range.lo == field_range.hi else f"{field_range.lo}..{field_range.hi}"
         meaning = describe_role(field_range.role)
-        if field_range.role == "opcode":
+        if field_range.role == FIXED_ROLE:
             fixed = _fixed_bits(spec, field_range.lo, field_range.hi)
             if fixed is not None:
-                meaning = f"fixed: <code>{fixed}</code> (MSB first)"
-            out.append(f'<tr class="opcode-row"><td>{bits}</td><td><code>opcode</code></td><td>{meaning}</td></tr>')
+                meaning = f"matched prefix: <code>{fixed}</code> (MSB first)"
+            out.append(
+                f'<tr class="fixed-row"><td>{bits}</td><td><code>{FIXED_ROLE}</code></td><td>{meaning}</td></tr>'
+            )
             continue
         role_html = _esc(field_range.role)
         if field_range.role != IGNORED_ROLE:

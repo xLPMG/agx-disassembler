@@ -445,7 +445,7 @@ figcaption .swatch {
   border-bottom: 1px solid var(--border);
 }
 
-table.fields tr.opcode-row td {
+table.fields tr.fixed-row td {
   color: var(--muted);
 }
 
