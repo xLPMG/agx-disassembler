@@ -135,7 +135,7 @@ Run the offline unit tests and the local GPU integration tests with:
 ./scripts/check.sh
 ```
 
-The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
+The offline unit tests (`tests/test_{macho,decoder,cfg,g15s,g15g,g15d,g16g,g16s,flatbuffers,metadata,scoreboard,diff,cli,svg,isadoc,isasite}.py` and the synthetic cases in `tests/test_dataflow.py`) run without GPU access.
 
 ## License
 

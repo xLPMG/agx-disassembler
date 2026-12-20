@@ -1,7 +1,7 @@
 """Apple GPU (AGX3) compute and MPP disassembler and CFG/loop analyzer."""
 
 # Only change the version here. Read automatically by pyproject.toml.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from agx_disasm.cfg import BasicBlock, CFG, EdgeCondition, Loop, build_cfg, format_cfg
 from agx_disasm.dataflow import (
