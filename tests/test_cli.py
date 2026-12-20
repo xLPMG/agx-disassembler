@@ -325,7 +325,8 @@ class CliTests(unittest.TestCase):
         self.assertIn("high_stalls=1", stalls_out)
 
         dot_out = self._run_cli(["disasm", "--dot", "--stalls", "stalls.archive"], binary)
-        self.assertIn("waits=1", dot_out)
+        # The device_load waits on slot 1 (bit 12) and the fmul32.imm on its own wait code.
+        self.assertIn("waits=2", dot_out)
         self.assertIn("min_dist=0", dot_out)
         self.assertIn('color="orange"', dot_out)
 

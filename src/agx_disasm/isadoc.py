@@ -461,6 +461,7 @@ def _sync_semantics(sync: Optional[SyncInfo]) -> Optional[Tuple[object, ...]]:
         sync.wait_slots,
         sync.wait_count,
         sync.producer_slot,
+        sync.release_slot,
         sync.is_barrier,
         sync.barrier_scope,
         sync.barrier_mem_flags,
@@ -685,6 +686,21 @@ def _derived_overrides(profile: IsaProfile, base: IsaProfile) -> List[OpcodeSpec
     return list(profile.opcodes[:extra])
 
 
+_EXT_SLOT_WAIT_RULES = (
+    "device_atomic",
+    "device_load",
+    "threadgroup_load",
+    "device_store",
+    "threadgroup_store",
+    "iadd_isub",
+    "imad_imul",
+    "shift_extr",
+    "conv",
+    "simd_shuffle",
+    "mma",
+)
+
+
 def _rule_link(base: IsaProfile, name: str, in_table: bool = False) -> str:
     for index in range(len(base.opcodes)):
         if base.opcodes[index].name == name:
@@ -773,6 +789,14 @@ def _render_overview(
         f"- Observed compiler convention: {_rule_link(base, 'device_atomic')} returns the old "
         "value in `r(N+64)`, which compilers zero before the atomic."
     )
+    lines.append(
+        "- Kernels with spill space address registers above r127 in 64-register banks: the 8-byte "
+        f"GPR {_rule_link(base, 'mov')} names a bank in bits 33-36 (bit 42 is the unverified bank "
+        "bit 4), so its source "
+        "`r(64 + n)` with bank `b` is register `r(64 * (b + 1) + n)`. The decoder keeps such "
+        "registers in r64..r127 window numbering and prints `bank=b`, because other writers of "
+        "banked registers carry no decoded bank."
+    )
     lines.append("")
 
     lines.append("### Special registers")
@@ -831,10 +855,12 @@ def _render_overview(
 
     sync_rows: List[str] = []
     slot_mov_links: List[str] = []
+    zero_mov_links: List[str] = []
     for index in range(rule_count):
         spec = base.opcodes[index]
         domains = set()
         producer_slots = set()
+        release_slots = set()
         wait_slots = set()
         other_waits = 0
         barriers = set()
@@ -849,6 +875,8 @@ def _render_overview(
                     domains.add("async")
             if sync.producer_slot is not None:
                 producer_slots.add(sync.producer_slot)
+            if sync.release_slot is not None:
+                release_slots.add(sync.release_slot)
             if sync.wait_slots:
                 for slot in sync.wait_slots:
                     wait_slots.add(slot)
@@ -859,17 +887,27 @@ def _render_overview(
                 if sync.barrier_mem_flags:
                     barrier = f"{barrier} ({', '.join(sync.barrier_mem_flags)})"
                 barriers.add(barrier)
-        if not domains and not producer_slots and not wait_slots and other_waits == 0 and not barriers:
+        if (
+            not domains
+            and not producer_slots
+            and not release_slots
+            and not wait_slots
+            and other_waits == 0
+            and not barriers
+        ):
             continue
         link = f"[{_code(spec.name, in_table=True)}](#{_anchor(index + 1)})"
-        if spec.name == "mov" and wait_slots:
+        if spec.name == "mov" and producer_slots:
             slot_mov_links.append(f"[rule {index + 1}](#{_anchor(index + 1)})")
+        if spec.name == "mov" and not producer_slots and wait_slots:
+            zero_mov_links.append(f"[rule {index + 1}](#{_anchor(index + 1)})")
         other_text = ""
         if other_waits > 0:
             other_text = str(other_waits)
         sync_rows.append(
             f"| {link} | {', '.join(sorted(domains))} | {_join_ints(producer_slots)} | "
-            f"{_join_ints(wait_slots)} | {other_text} | {'; '.join(sorted(barriers))} |"
+            f"{_join_ints(release_slots)} | {_join_ints(wait_slots)} | {other_text} | "
+            f"{'; '.join(sorted(barriers))} |"
         )
 
     lines.append("### Scoreboard and waits")
@@ -883,13 +921,29 @@ def _render_overview(
         f"- {_rule_link(base, 'device_atomic')} bits 73-75 select a producer scoreboard slot: 0 "
         "discards the result, 1-6 tag the scoreboard slot that a later slot wait names."
     )
-    mov_text = "`mov`"
+    mov_text = "GPR `mov`"
     if slot_mov_links:
-        mov_text = f"`mov` ({', '.join(slot_mov_links)})"
+        mov_text = f"GPR `mov` ({', '.join(slot_mov_links)})"
+    zero_text = "zero `mov`"
+    if zero_mov_links:
+        zero_text = f"zero `mov` ({', '.join(zero_mov_links)})"
     lines.append(
-        f"- Slot waits: {_rule_link(base, 'wait')} byte-1 bits 2-7 wait on slots 1-6; 8-byte GPR "
-        f"{mov_text} bits 45-47 wait on slots 1-3 and bits 61-63 on slots 4-6. "
-        "`SyncInfo.wait_mask` sets bit `s` for slot `s`."
+        f"- The {mov_text} that copies an r64+ register is a `move` producer with two slots: bits "
+        "29-31 plus one name the result slot that readers of the destination wait on, and bits 20, "
+        "25, and 26 (bit 20 lowest) plus one name the release slot that the next writer of the "
+        "source waits on. Release field 6 means no release slot, and field 7 selects "
+        f"{_rule_link(base, 'get_sr')}."
+    )
+    consumer_links: List[str] = []
+    for name in _EXT_SLOT_WAIT_RULES:
+        consumer_links.append(_rule_link(base, name))
+    consumer_text = ", ".join(consumer_links[:-1]) + ", and " + consumer_links[-1]
+    lines.append(
+        f"- Slot waits: {_rule_link(base, 'wait')} byte-1 bits 2-7 wait on slots 1-6; 8-byte "
+        f"{mov_text} and {_rule_link(base, 'bitop')} bits 45-47 wait on slots 1-3 and bits 61-63 "
+        f"on slots 4-6; bits 12-17 of {consumer_text} wait on slots 1-6; and bits "
+        f"29-31 of the {zero_text} name one slot to wait on. `SyncInfo.wait_mask` sets bit `s` "
+        "for slot `s`."
     )
     lines.append(
         "- Other producers carry no decoded slot field. Other wait bits are single verified bits "
@@ -898,12 +952,14 @@ def _render_overview(
     lines.append("")
     lines.append("The following table summarizes the sync behaviour decoded in probe hits:")
     lines.append("")
-    lines.append("| rule | async domains | producer slots | slot waits | hits with other waits | barriers |")
-    lines.append("|---|---|---|---|---:|---|")
+    lines.append(
+        "| rule | async domains | producer slots | release slots | slot waits | hits with other waits | barriers |"
+    )
+    lines.append("|---|---|---|---|---|---:|---|")
     if sync_rows:
         lines.extend(sync_rows)
     else:
-        lines.append("|  |  |  |  |  |  |")
+        lines.append("|  |  |  |  |  |  |  |")
     lines.append("")
 
     lines.append("### Per-kernel metadata")

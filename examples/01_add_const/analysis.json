@@ -205,11 +205,14 @@
         "is_async_producer": true,
         "is_barrier": false,
         "producer_slot": null,
-        "raw_sync_bits": 68,
-        "unverified_bits": 68,
+        "raw_sync_bits": 1089,
+        "release_slot": null,
+        "unverified_bits": 1088,
         "wait_count": null,
-        "wait_mask": 0,
-        "wait_slots": []
+        "wait_mask": 2,
+        "wait_slots": [
+          1
+        ]
       },
       "writes": [
         {
@@ -257,6 +260,7 @@
         "is_barrier": false,
         "producer_slot": null,
         "raw_sync_bits": 192,
+        "release_slot": null,
         "unverified_bits": 0,
         "wait_count": 1,
         "wait_mask": 6,
@@ -313,8 +317,9 @@
         "is_async_producer": false,
         "is_barrier": false,
         "producer_slot": null,
-        "raw_sync_bits": 84,
-        "unverified_bits": 84,
+        "raw_sync_bits": 1344,
+        "release_slot": null,
+        "unverified_bits": 1344,
         "wait_count": null,
         "wait_mask": 0,
         "wait_slots": []
@@ -521,7 +526,7 @@
         "high_stall_count": 1,
         "max_in_flight": 1,
         "min_distance": 0,
-        "wait_points": 1
+        "wait_points": 2
       }
     ],
     "dependencies": [
@@ -537,6 +542,7 @@
         "loop_carried": false,
         "producer_mnemonic": "device_load",
         "producer_offset": 68,
+        "producer_slot": null,
         "registers": [
           "r0l",
           "r0h"
@@ -550,6 +556,6 @@
     "max_in_flight": 1,
     "total_async_producers": 1,
     "total_barriers": 0,
-    "total_wait_points": 1
+    "total_wait_points": 2
   }
 }

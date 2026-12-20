@@ -7,7 +7,9 @@ differential baseline. Consumers (``iadd``/``device_store``) independently name 
 the compiler copies back into r0..r63 (``mov`` with an 8-bit source half index) before the
 7-bit-source ``imad`` chain consumes them. ``mov_imm32_b18_*`` toggle bit 18 (16-bit ``dst.half``)
 by writing constants into the low vs high lane of a ``ushort2``, while ``mov_imm32_b19_*`` force
-32-bit and 16-bit ``mov_imm32`` destinations into r64..r95 (bit 19 = ``+64``).
+32-bit and 16-bit ``mov_imm32`` destinations into r64..r95 (bit 19 = ``+64``). ``mov_imm32_b19_store``
+also stores every constant right after it is set, so ``device_store`` reads 10-byte ``mov_imm32``
+destinations in the next instruction.
 """
 
 from typing import Dict, Tuple
@@ -80,7 +82,7 @@ def _mov_imm32_b18_probe(hi_lane: bool, use_flag: bool = False) -> str:
     )
 
 
-def _mov_imm32_b19_probe(nv: int, nk: int) -> str:
+def _mov_imm32_b19_probe(nv: int, nk: int, early_store: bool = False) -> str:
     k_decls = []
     k_body = []
     k_stores = []
@@ -88,6 +90,9 @@ def _mov_imm32_b19_probe(nv: int, nk: int) -> str:
         k_decls.append(f"    uint k{i} = {0x11111111 + i * 0x01010101}u;")
         k_body.append(f"            k{i} ^= v[({i} + i) & 63u] + {0x101 + i * 0x11}u;")
         k_stores.append(f"    out[tid * {nk + 1} + {i}] = k{i};")
+    if early_store:
+        for i in range(nk):
+            k_decls.append(f"    out[tid * 977 + {i}] = k{i};")
     return (
         _HEADER
         + f"""kernel void probe(device const uint* in [[buffer(0)]],
@@ -166,6 +171,7 @@ PROBES: Dict[str, Tuple[str, str]] = {
     "mov_imm32_b19_r73_r78": ("probe", _mov_imm32_b19_probe(72, 6)),
     "mov_imm32_b19_r80_r95": ("probe", _mov_imm32_b19_probe(64, 36)),
     "mov_imm32_b19_u16": ("probe", _mov_imm32_b19_u16_probe()),
+    "mov_imm32_b19_store": ("probe", _mov_imm32_b19_probe(64, 44, early_store=True)),
     "mov_zero_lo": ("probe", _pressure_probe(8, _ZERO_TAIL.replace("COUNT", "8"))),
     "mov_zero_hi": ("probe", _pressure_probe(48, _ZERO_TAIL.replace("COUNT", "48"))),
     "mov_gpr_hi": ("probe", _pressure_probe(80, _ZERO_TAIL.replace("COUNT", "80"))),

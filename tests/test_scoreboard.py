@@ -42,7 +42,8 @@ class ScoreboardTests(unittest.TestCase):
         cfg = _decode_cfg(stream)
         sb = analyze_scoreboard(cfg)
         self.assertEqual(sb.total_async_producers, 1)
-        self.assertEqual(sb.total_wait_points, 1)
+        # device_load byte-1 bit 4 (bit 12) also waits on slot 1.
+        self.assertEqual(sb.total_wait_points, 2)
         self.assertEqual(sb.max_in_flight, 1)
         self.assertEqual(sb.high_stall_count, 1)
 
@@ -99,12 +100,13 @@ class ScoreboardTests(unittest.TestCase):
 
     def test_per_slot_wait_drains_only_matching_slot(self) -> None:
         # Interleaved atomics on slots 1, 2, 5: waiting on slot 1 must leave slot 2 in flight.
+        # The atomics clear bit 12 (their own slot-1 wait) so only the wait instruction drains.
         stream = (
-            "6711540000800100004200002000"  # 0x00: device_atomic add r64 (slot 1)
-            "6711541000802f00004404002000"  # 0x0e: device_atomic add r80 (slot 2)
+            "6701540000800100004200002000"  # 0x00: device_atomic add r64 (slot 1)
+            "6701541000802f00004404002000"  # 0x0e: device_atomic add r80 (slot 2)
             "0604"                          # 0x1c: wait slots=1 (drains slot 1 only)
-            "6711540400800100004a08002000"  # 0x1e: device_atomic add r68 (slot 5)
-            "671154010080010000420c002000"  # 0x2c: device_atomic add r65 (slot 1) -> slots 2,5,1 active
+            "6701540400800100004a08002000"  # 0x1e: device_atomic add r68 (slot 5)
+            "670154010080010000420c002000"  # 0x2c: device_atomic add r65 (slot 1) -> slots 2,5,1 active
             "0c8010a5"                      # 0x3a: mov r0, r64 (no wait; drained at 0x1c)
             "3ca0090100400000"              # 0x3e: mov r3, r80 (wait slot 2)
             "1c880801"                      # 0x46: mov r1, r68 (no wait; slot 5 still un-drained)
@@ -112,7 +114,8 @@ class ScoreboardTests(unittest.TestCase):
         )
         cfg = _decode_cfg(stream)
         sb = analyze_scoreboard(cfg)
-        self.assertEqual(sb.max_in_flight, 3)
+        # Atomics 0x1e and 0x2c plus the three r64+ copies, which are move producers.
+        self.assertEqual(sb.max_in_flight, 5)
 
         by_prod = {}
         for dep in sb.dependencies:
@@ -176,11 +179,12 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(sb.dependencies[1].wait_offset, 0x0E)
 
     def test_multi_slot_wait_drains_matching_slots_and_untagged_fallback(self) -> None:
+        # Bit 12 (a slot-1 wait) is cleared on every producer so only the wait instruction drains.
         stream = (
-            "6710440000012000510100404600"  # 0x00: device_load reg=r0 (producer_slot=None)
-            "6711540000800100004200002000"  # 0x0e: device_atomic add r64 (slot 1)
-            "6711541000802f00004404002000"  # 0x1c: device_atomic add r80 (slot 2)
-            "6711540400800100004a08002000"  # 0x2a: device_atomic add r68 (slot 5)
+            "6700440000012000510100404600"  # 0x00: device_load reg=r0 (producer_slot=None)
+            "6701540000800100004200002000"  # 0x0e: device_atomic add r64 (slot 1)
+            "6701541000802f00004404002000"  # 0x1c: device_atomic add r80 (slot 2)
+            "6701540400800100004a08002000"  # 0x2a: device_atomic add r68 (slot 5)
             "060c"                          # 0x38: wait slots=1,2
             "09051c010000"                  # 0x3a: fadd32 r0, r2, r0 (consumes r0, no wait)
             "0c8010a5"                      # 0x40: mov r0, r64 (no wait)
@@ -199,6 +203,28 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(by_prod[0x1C].wait_offset, 0x38)
         self.assertIsNone(by_prod[0x2A].wait_offset)
         self.assertFalse(by_prod[0x2A].has_explicit_wait)
+
+    def test_mov_copy_result_slot_links_to_reader_wait(self) -> None:
+        # probes.atomics mov_slot_chain_*: the copy's result slot (bits 29-31 + 1) matches the
+        # reader's bits 12-17 wait; an unrelated slot wait does not drain it.
+        matched = _decode_cfg(
+            "2c8019a500200000"  # 0x00: mov r2, r64 (result slot 6)
+            "9f015604030810e81605"  # 0x08: iadd r2, r2, r2 (bit 17, slot 6)
+            "0e000000"
+        )
+        dep = analyze_scoreboard(matched).dependencies[0]
+        self.assertEqual((dep.producer_mnemonic, dep.async_domain, dep.producer_slot), ("mov", "move", 6))
+        self.assertTrue(dep.has_explicit_wait)
+        self.assertEqual(dep.wait_offset, 0x08)
+
+        mismatched = _decode_cfg(
+            "2c80192500400000"  # 0x00: mov r2, r64 (result slot 2)
+            "9f015604030810e81605"  # 0x08: iadd r2, r2, r2 (bit 17, slot 6)
+            "0e000000"
+        )
+        dep = analyze_scoreboard(mismatched).dependencies[0]
+        self.assertEqual(dep.producer_slot, 2)
+        self.assertFalse(dep.has_explicit_wait)
 
     def test_multiple_in_flight_loads_and_barrier_drain(self) -> None:
         stream = (

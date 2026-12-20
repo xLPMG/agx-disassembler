@@ -22,7 +22,7 @@ class AsyncDependency:
         producer_mnemonic: Mnemonic of the producer instruction.
         consumer_mnemonic: Mnemonic of the consumer instruction.
         async_domain: Async domain (``"device"``, ``"threadgroup"``, ``"local"``,
-            ``"atomic"``, ``"mma"``).
+            ``"atomic"``, ``"mma"``, or ``"move"``).
         registers: Formatted register names carried from producer to consumer.
         inst_distance: Shortest count of instructions strictly between producer and consumer.
         alu_between: Minimum independent non-async ALU instructions between producer and consumer.

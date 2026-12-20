@@ -10,6 +10,14 @@ only in which ``uint4`` lane (r0..r3) is the value, ``atomic_imm_off_*`` only in
 offset, and ``atomic_wait_hp*`` keep atomic results parked in r64+ across ``pop_exec`` so the
 compiler emits explicit scoreboard waits for every producer slot. ``atomic_noret_hp96`` keeps ``r64``
 live across a no-return (slot 0) atomic to confirm that register is not clobbered.
+
+The ``mov_slot_*`` probes isolate the scoreboard slots of the GPR ``mov`` that copies an atomic's
+return register: ``mov_slot_chain_aN`` issue ``N`` straight-line atomics that all reuse ``r64``, so
+each copy's source-release slot is waited on by the instruction that zeroes ``r64`` for the next
+atomic, and ``mov_slot_icmp`` compares the copied value so ``icmp`` names the copy's result slot.
+``mov_local_off``/``mov_local_on`` differ only in a dynamically indexed local array, which gives the
+kernel spill space and moves the atomic return register into register bank 1, and
+``atomic_bank_hp127``/``atomic_bank_hp254`` keep enough values live to reach banks 2 and 3.
 """
 
 from typing import Dict, Tuple
@@ -298,3 +306,65 @@ PROBES["atomic_bool_xchg"] = (
 }
 """,
 )
+
+
+def _mov_slot_chain_probe(count: int) -> str:
+    lines = []
+    for i in range(count):
+        lines.append(
+            f"    uint v{i} = atomic_fetch_add_explicit(&acc[tid * 16 + {i}], {i + 1}u, memory_order_relaxed);"
+        )
+    result = " ^ ".join(f"v{i}" for i in range(count))
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {{
+{chr(10).join(lines)}
+    out[tid] = {result};
+}}
+"""
+    )
+
+
+def _mov_local_probe(use_local: bool) -> str:
+    local_decl = ""
+    local_use = ""
+    if use_local:
+        local_decl = """    uint arr[64];
+    for (uint i = 0; i < 64; ++i) arr[i] = in[tid * 64 + i];
+    arr[in[tid] & 63u] = tid;
+"""
+        local_use = " + arr[in[tid + 1] & 63u]"
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  device const uint* in [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint v0 = atomic_fetch_add_explicit(&acc[tid * 16 + 0], 1u, memory_order_relaxed);
+    uint v1 = atomic_fetch_add_explicit(&acc[tid * 16 + 1], 2u, memory_order_relaxed);
+    uint v2 = atomic_fetch_add_explicit(&acc[tid * 16 + 2], 3u, memory_order_relaxed);
+{local_decl}    out[tid] = (v0 ^ v1 ^ v2){local_use};
+}}
+"""
+    )
+
+
+for _count in (2, 3, 4, 5, 6, 7):
+    PROBES[f"mov_slot_chain_a{_count}"] = ("probe", _mov_slot_chain_probe(_count))
+PROBES["mov_slot_icmp"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint v = atomic_fetch_add_explicit(&acc[tid * 4], 1u, memory_order_relaxed);
+    if (v == 5u) out[tid] = 1u;
+}
+""",
+)
+PROBES["mov_local_off"] = ("probe", _mov_local_probe(False))
+PROBES["mov_local_on"] = ("probe", _mov_local_probe(True))
+PROBES["atomic_bank_hp127"] = ("probe", _atomic_pressure_probe(127, 2))
+PROBES["atomic_bank_hp254"] = ("probe", _atomic_pressure_probe(254, 1))

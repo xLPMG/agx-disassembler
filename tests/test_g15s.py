@@ -345,15 +345,15 @@ class G15sIsaTests(unittest.TestCase):
     def test_sync_info_annotations(self) -> None:
         # Real probe vectors from probes.scoreboard verifying SyncInfo bitfields.
         stream = (
-            "6710440000012000510100404600"  # 0: device_load (async producer)
-            "9f015600020008a81305"          # 1: iadd with 0x56 wait bit
-            "9f115400021008a81304"          # 2: iadd with 0x54 no wait
+            "6710440000012000510100404600"  # 0: device_load (async producer, bit 12 slot-1 wait)
+            "9f015600020008a81305"          # 1: iadd with bit 17 (slot 6) wait
+            "9f115400021008a81304"          # 2: iadd with bit 12 (slot 1) wait
             "09c1140180c0"                  # 3: fadd32.imm 6B with 0xc0 wait
             "09010e0921c00202"              # 4: ffma32 8B with 0x02 no wait
             "09010e0d21c002c2"              # 5: ffma32 8B with 0xc2 wait
-            "0b010ed5120a00800000"          # 6: bitop 10B with raw[7]=0x80 wait
+            "0b010ed5120a00800000"          # 6: bitop 10B with bit 63 (slot 6) wait
             "0b010ed5120a00000000"          # 7: bitop 10B without wait
-            "cf02560200040000ca412400"      # 8: mma async producer + 0x56 wait
+            "cf02560200040000ca412400"      # 8: mma async producer + bit 17 (slot 6) wait
             "070454410900"                  # 9: threadgroup_barrier none (0x941)
             "070454610900"                  # 10: threadgroup_barrier tg (0x961)
             "070454850800"                  # 11: threadgroup_barrier dev (0x885)
@@ -366,12 +366,13 @@ class G15sIsaTests(unittest.TestCase):
         assert insts[0].sync is not None
         self.assertTrue(insts[0].sync.is_async_producer)
         self.assertEqual(insts[0].sync.async_domain, "device")
-        self.assertEqual(insts[0].sync.wait_mask, 0)
+        self.assertEqual(insts[0].sync.wait_slots, (1,))
 
         assert insts[1].sync is not None
-        self.assertEqual(insts[1].sync.wait_mask, 1)
+        self.assertEqual(insts[1].sync.wait_slots, (6,))
+        self.assertEqual(insts[1].sync.wait_mask, 1 << 6)
         assert insts[2].sync is not None
-        self.assertEqual(insts[2].sync.wait_mask, 0)
+        self.assertEqual(insts[2].sync.wait_slots, (1,))
 
         assert insts[3].sync is not None
         self.assertEqual(insts[3].sync.wait_mask, 6)
@@ -381,14 +382,14 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[5].sync.wait_mask, 6)
 
         assert insts[6].sync is not None
-        self.assertEqual(insts[6].sync.wait_mask, 1)
+        self.assertEqual(insts[6].sync.wait_slots, (6,))
         assert insts[7].sync is not None
         self.assertEqual(insts[7].sync.wait_mask, 0)
 
         assert insts[8].sync is not None
         self.assertTrue(insts[8].sync.is_async_producer)
         self.assertEqual(insts[8].sync.async_domain, "mma")
-        self.assertEqual(insts[8].sync.wait_mask, 1)
+        self.assertEqual(insts[8].sync.wait_slots, (6,))
 
         assert insts[9].sync is not None
         self.assertTrue(insts[9].sync.is_barrier)
@@ -463,8 +464,8 @@ class G15sIsaTests(unittest.TestCase):
         stream = (
             "4c8e090100400010"  # mov r4, r71 (mm128x64_sg4_f16: copies mma result r71..r72 into the next mma's c)
             "5c90090100000010"  # mov r5, r72
-            "5ca2090102000000"  # mov r5, r81 (high_regs mov_gpr_hi: post-loop accumulator copy)
-            "bcc8498502000010"  # mov r27, r100 (bit 22 = r16+ dst, byte 3 = 0x85)
+            "5ca2090102000000"  # mov r5, r81, bank=1 (high_regs mov_gpr_hi: post-loop accumulator copy)
+            "bcc8498502000010"  # mov r27, r100, bank=1 (bit 22 = r16+ dst, byte 3 = 0x85)
             "0c8010a5"  # mov r0, r64 (4B form)
             "1ca01006"  # get_sr r1, tid.x: byte 3 & 7 == 6 stays a special-register read
             "0e000000"  # stop
@@ -476,12 +477,12 @@ class G15sIsaTests(unittest.TestCase):
             [(inst.mnemonic, len(inst.raw)) for inst in insts],
             [("mov", 8), ("mov", 8), ("mov", 8), ("mov", 8), ("mov", 4), ("get_sr", 4), ("stop", 4)],
         )
-        expected = [(4, 71), (5, 72), (5, 81), (27, 100), (0, 64)]
+        expected = [(4, 71, ""), (5, 72, ""), (5, 81, ", bank=1"), (27, 100, ", bank=1"), (0, 64, "")]
         for index in range(len(expected)):
-            dst_index, src_index = expected[index]
+            dst_index, src_index, bank_text = expected[index]
             self.assertEqual(insts[index].writes, (reg_r(dst_index),))
             self.assertEqual(insts[index].reads, (reg_r(src_index),))
-            self.assertEqual(insts[index].operands, f"r{dst_index}, r{src_index}")
+            self.assertEqual(insts[index].operands, f"r{dst_index}, r{src_index}{bank_text}")
         self.assertEqual(insts[5].reads, (reg_sr(0xA0, name="tid.x", width=32),))
 
     def test_removed_get_sr_shapes_and_odd_mov_sources_stay_undecoded(self) -> None:
@@ -596,11 +597,11 @@ class G15sIsaTests(unittest.TestCase):
             "0640"  # wait slots=5
             "2c8019a500200000"  # mov r2, r64: waits on slot 1 (bit 45)
             "0c80192500400000"  # mov r0, r64: slot 2 (bit 46)
-            "bc88494500800010"  # mov r27, r68: slot 3 (bit 47, atomic_wait_hp90_a6) + bit 60
-            "ec8a590300000030"  # mov r30, r69: slot 4 (bit 61) + unverified bit 60
-            "cc8c592100000090"  # mov r28, r70: slot 6 (bit 63) + unverified bit 60
+            "bc88494500800010"  # mov r27, r68: slot 3 (bit 47, atomic_wait_hp90_a6) + hint bit 60
+            "ec8a590300000030"  # mov r30, r69: slot 4 (bit 61) + hint bit 60
+            "cc8c592100000090"  # mov r28, r70: slot 6 (bit 63) + hint bit 60
             "0c8010a5"  # mov r0, r64 (4B form carries no wait)
-            "5ca2090102000000"  # mov r5, r81 (8B form with zero wait/unverified tail, mov_gpr_hi)
+            "5ca2090102000000"  # mov r5, r81, bank=1 (8B form whose tail only sets bank bit 33, mov_gpr_hi)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -614,9 +615,11 @@ class G15sIsaTests(unittest.TestCase):
             self.assertEqual(sync.wait_slots, expected_slots[index])
             self.assertEqual(sync.wait_mask, 1 << expected_slots[index][0])
         assert insts[4].sync is not None
-        self.assertEqual(insts[4].sync.unverified_bits, 0x1000)
-        self.assertIsNone(insts[6].sync)
-        self.assertIsNone(insts[7].sync)
+        self.assertEqual(insts[4].sync.unverified_bits, (1 << 60) | (1 << 19))
+        for index in (6, 7):
+            sync = insts[index].sync
+            assert sync is not None
+            self.assertEqual(sync.wait_slots, ())
 
     def test_mov_gpr_16bit_byte3_zero(self) -> None:
         # Byte-3 & 7 == 0 16-bit GPR mov forms from probes.mpp_large (mm64x128_sg4_f32 on g15s
@@ -625,7 +628,7 @@ class G15sIsaTests(unittest.TestCase):
             "04800400"  # mov r0h, r64l (4B, bit 18 = dst.half)
             "848c1820"  # mov r8l, r70l (4B)
             "44800800"  # mov r4l, r64l (4B)
-            "0480152000000010"  # mov r0h, r64l (8B, bit 18 = dst.half, unverified bit 60)
+            "0480152000000010"  # mov r0h, r64l (8B, bit 18 = dst.half, hint bit 60)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -641,9 +644,94 @@ class G15sIsaTests(unittest.TestCase):
                 ("stop", 4, ""),
             ],
         )
-        self.assertIsNone(insts[0].sync)
         assert insts[3].sync is not None
-        self.assertEqual(insts[3].sync.unverified_bits, 0x1000)
+        self.assertEqual(insts[3].sync.unverified_bits, 1 << 60)
+
+    def test_mov_gpr_result_and_release_slots(self) -> None:
+        # probes.atomics mov_slot_chain_a7 and mov_local_on: bits 29-31 + 1 = result slot,
+        # bits 20/25/26 (bit 20 lowest) + 1 = release slot, 6 = none, bits 33-36 = register bank.
+        stream = (
+            "6c80190500200000"  # mov r6, r64: result 1, release 6, waits on slot 1
+            "4c80194500800000"  # mov r4, r64: result 3, release 6, waits on slot 3
+            "2c8009a500000040"  # mov r2, r64: result 6, release 5, waits on slot 5
+            "0c80094300800000"  # mov r0, r64: result 3, release 3
+            "0c8009a700200000"  # mov r0, r64: result 6, no release slot (atomic_idx_reg)
+            "3c82190502200000"  # mov r3, r65, bank=1 (mov_local_on)
+            "3c80192104200000"  # mov r3, r64, bank=2 (atomic_bank_hp127)
+            "3cfe19a506200000"  # mov r3, r127, bank=3 (atomic_bank_hp254)
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        expected = [(1, 6, (1,)), (3, 6, (3,)), (6, 5, (5,)), (3, 3, (3,)), (6, None, (1,)), (1, 6, (1,))]
+        for index in range(len(expected)):
+            sync = res.instructions[index].sync
+            assert sync is not None
+            self.assertTrue(sync.is_async_producer)
+            self.assertEqual(sync.async_domain, "move")
+            self.assertEqual((sync.producer_slot, sync.release_slot, sync.wait_slots), expected[index])
+        self.assertEqual(res.instructions[0].operands, "r6, r64")
+        self.assertEqual(
+            [inst.operands for inst in res.instructions[5:8]],
+            ["r3, r65, bank=1", "r3, r64, bank=2", "r3, r127, bank=3"],
+        )
+        data = bytes.fromhex(stream)
+        banks = []
+        for inst in res.instructions[:8]:
+            matched = G15S_ISA.match(data, inst.offset)
+            assert matched is not None
+            decoded = matched[0].decode_operands(data, inst.offset)
+            for label, operand in decoded.fields:
+                if label == "bank":
+                    banks.append(operand.value)
+        self.assertEqual(banks, [0, 0, 0, 0, 0, 1, 2, 3])
+        # Bit 42 (the unverified bank bit 4) from a kernel with 6496 bytes of spill space.
+        res = _decode_hex("5cd2090100040000" "0e000000")
+        self.assertEqual(res.instructions[0].operands, "r5, r105, bank=16")
+
+    def test_mov_gpr_rejects_never_observed_bits(self) -> None:
+        valid = "2c8019a500200000"  # mov r2, r64 (mov_slot_icmp)
+        res = _decode_hex(valid + "0e000000")
+        self.assertEqual(res.unknown_bytes, 0)
+        for variant in (
+            "2c8039a500200000",  # bit 21
+            "2c801da500200000",  # bit 18 on a 32-bit copy
+            "2c8019ad00200000",  # bit 27
+            "2c8019c500200000",  # result field 6
+            "2c8019a700200000",  # release field 7 with bit 19 set
+            "2c8019a500200100",  # byte 6
+            "2c8019a500220000",  # bit 41
+        ):
+            res = _decode_hex(variant + "0e000000")
+            self.assertTrue(res.instructions[0].is_unknown, variant)
+
+    def test_slot_waits_on_mov_readers_and_rewriters(self) -> None:
+        # probes.atomics mov_slot_chain_a2..a7: readers wait on the copy's result slot, and the
+        # instruction that rewrites r64 waits on its release slot.
+        stream = (
+            "2b073e05022800000000"  # xor r2, r3, r2: slot 1 (bit 45)
+            "0b000600204000040000"  # lut0x0 r64: slot 2 (bit 46)
+            "0b000600208000080000"  # lut0x0 r64: slot 3 (bit 47)
+            "0b0006002000002c0000"  # lut0x0 r64: slot 4 (bit 61)
+            "0b000600200000500000"  # lut0x0 r64: slot 5 (bit 62)
+            "0b000600200000840000"  # lut0x0 r64: slot 6 (bit 63)
+            "0b000022"  # mov r64, 0x0: slot 1 (bits 29-31)
+            "0b0000c2"  # mov r64, 0x0: slot 6 (atomic_val_exception)
+            "0b000002"  # mov r64, 0x0 without a wait
+            "9f015604030810e81605"  # iadd r2, r2, r2: slot 6 (bit 17)
+            "e7105400010321001d0000901100"  # device_store: slot 1 (bit 12)
+            "e7205408010721001d0000901100"  # device_store: slot 2 (bit 13)
+            "0e000000"
+        )
+        res = _decode_hex(stream)
+        self.assertEqual(res.unknown_bytes, 0)
+        waits = []
+        for inst in res.instructions[:12]:
+            if inst.sync is None:
+                waits.append(())
+            else:
+                waits.append(inst.sync.wait_slots)
+        self.assertEqual(waits, [(1,), (2,), (3,), (4,), (5,), (6,), (1,), (6,), (), (6,), (1,), (2,)])
 
     def test_atomic_return_register_zeroing_forms(self) -> None:
         # probes.atomics: 32-bit zero-form mov bit 25 and register constant-zero bitop bit 37

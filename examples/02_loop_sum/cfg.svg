@@ -11,7 +11,7 @@
   <text x="24.0" y="24.0" font-size="13" font-weight="bold" fill="#0f172a">probe (applegpu_g15s) - examples/02_loop_sum/kernel.metal</text>
   <g transform="translate(0, 26.0)">
   <rect x="155.8" y="380.0" width="464.4" height="236.0" rx="8" ry="8" fill="#eff6ff" fill-opacity="0.45" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="6,4"/>
-  <text x="163.8" y="394.0" font-size="10.5" font-weight="bold" fill="#1d4ed8">Loop 0x0064 (8 insts, peak_regs=3, waits=1, min_dist=2, high_stalls=0)</text>
+  <text x="163.8" y="394.0" font-size="10.5" font-weight="bold" fill="#1d4ed8">Loop 0x0064 (8 insts, peak_regs=3, waits=2, min_dist=2, high_stalls=0)</text>
   <path d="M 338.6 188.0 L 338.6 230.0" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-normal)"/>
   <path d="M 502.4 76.0 L 634.2 76.0 Q 642.2 76.0 642.2 84.0 L 642.2 807.0 Q 642.2 815.0 634.2 815.0 L 514.7 815.0" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-normal)"/>
   <path d="M 338.6 336.0 L 338.6 408.0" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arrow-normal)"/>
@@ -56,7 +56,7 @@
     <line x1="167.8" y1="434.0" x2="509.2" y2="434.0" stroke="#cbd5e1" stroke-width="1"/>
     <text x="179.8" y="426.0" font-size="11" font-weight="bold" fill="#0f172a">BB_0x0064  (0x0064..0x00ac, 8 insts)</text>
     <text x="179.8" y="448.0" font-size="10.2" fill="#475569">peak_half=6 peak_regs=3 live_in=4 live_out=4</text>
-    <text x="179.8" y="462.0" font-size="10.2" fill="#475569">async=1 waits=1 min_dist=2 high_stalls=0</text>
+    <text x="179.8" y="462.0" font-size="10.2" fill="#475569">async=1 waits=2 min_dist=2 high_stalls=0</text>
     <line x1="173.8" y1="468.0" x2="503.2" y2="468.0" stroke="#e2e8f0" stroke-width="1"/>
     <text x="179.8" y="482.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x0064:</tspan> <tspan font-weight="bold" fill="#0f766e">get_sr</tspan> r2, tid.x</text>
     <text x="179.8" y="497.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x006c:</tspan> <tspan font-weight="bold" fill="#0f766e">iadd_isub</tspan> iadd r2, 0x2, r2</text>
@@ -83,7 +83,7 @@
     <line x1="164.4" y1="817.0" x2="512.7" y2="817.0" stroke="#cbd5e1" stroke-width="1"/>
     <text x="176.4" y="809.0" font-size="11" font-weight="bold" fill="#0f172a">BB_0x00b2  (0x00b2..0x00ce, 4 insts)</text>
     <text x="176.4" y="831.0" font-size="10.2" fill="#475569">peak_half=4 peak_regs=2 live_in=2 live_out=0</text>
-    <text x="176.4" y="845.0" font-size="10.2" fill="#475569">async=0 waits=0 min_dist=none high_stalls=0</text>
+    <text x="176.4" y="845.0" font-size="10.2" fill="#475569">async=0 waits=1 min_dist=none high_stalls=0</text>
     <line x1="170.4" y1="851.0" x2="506.7" y2="851.0" stroke="#e2e8f0" stroke-width="1"/>
     <text x="176.4" y="865.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x00b2:</tspan> <tspan font-weight="bold" fill="#0f766e">pop_exec</tspan> n=1</text>
     <text x="176.4" y="880.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x00b8:</tspan> <tspan font-weight="bold" fill="#0f766e">get_sr</tspan> r1, tid.x</text>

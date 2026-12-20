@@ -14,16 +14,16 @@ block_0x0040 (0x0040..0x009e, insts=10, preds=[-], succs=[-]):
   009a  0e000000                          stop
 
 SCOREBOARD / STALL SUMMARY:
-  async_producers=2 wait_points=2 barriers=1 max_in_flight=1 high_stalls=1
+  async_producers=2 wait_points=4 barriers=1 max_in_flight=1 high_stalls=1
 
 BLOCK STALLS:
-  BB_0x0040: async=2 waits=2 barriers=1 max_in_flight=1 min_dist=0 avg_dist=1.5 high_stalls=1
+  BB_0x0040: async=2 waits=4 barriers=1 max_in_flight=1 min_dist=0 avg_dist=1.5 high_stalls=1
 
 BARRIER DRAINS:
   0x0078 (BB_0x0040): scope=threadgroup flags=threadgroup pending_async=1 domains=device
 
 ASYNC DEPENDENCIES:
-  0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] dist=3 alu=3 wait=0x006a (severity=medium)
+  0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] dist=3 alu=2 wait=0x0056 (severity=medium)
   0x007e(threadgroup_load:threadgroup) -> 0x008c(device_store) [r0l,r0h] dist=0 alu=0 wait=0x008c (severity=high)
 
 INSTRUCTION COUNTS: probe (applegpu_g15s)

@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple, Uni
 OpcodeKind = Literal["alu", "mem", "mma", "branch", "sync", "stop", "other"]
 RegFile = Literal["r", "u", "sr"]
 HalfPart = Literal["l", "h"]
-AsyncDomain = Literal["", "device", "threadgroup", "local", "atomic", "mma"]
+AsyncDomain = Literal["", "device", "threadgroup", "local", "atomic", "mma", "move"]
 BarrierScope = Literal["", "threadgroup", "simdgroup"]
 
 
@@ -163,11 +163,13 @@ class SyncInfo:
     Attributes:
         is_async_producer: True if the instruction issues an asynchronous operation.
         async_domain: Producer domain (``"device"``, ``"threadgroup"``, ``"local"``,
-            ``"atomic"``, ``"mma"``, or ``""``).
+            ``"atomic"``, ``"mma"``, ``"move"``, or ``""``).
         wait_mask: Verified consumer wait bitfield value (0 if no explicit wait).
         wait_slots: Explicit scoreboard slot indices if slot-encoded.
         wait_count: Optional verified pending-wait count when wait bits are set.
         producer_slot: Optional scoreboard slot tag if isolated on the producer.
+        release_slot: Optional scoreboard slot that the producer signals once it has read its
+            source registers; later writers of those sources wait on it (write-after-read).
         is_barrier: True if the instruction acts as an execution/memory barrier.
         barrier_scope: Barrier scope (``"threadgroup"``, ``"simdgroup"``, or ``""``).
         barrier_mem_flags: Verified memory fence domains (e.g. ``("threadgroup",)``).
@@ -181,6 +183,7 @@ class SyncInfo:
     wait_slots: Tuple[int, ...] = ()
     wait_count: Optional[int] = None
     producer_slot: Optional[int] = None
+    release_slot: Optional[int] = None
     is_barrier: bool = False
     barrier_scope: BarrierScope = ""
     barrier_mem_flags: Tuple[str, ...] = ()
@@ -212,6 +215,7 @@ class SyncInfo:
             "wait_slots": list(self.wait_slots),
             "wait_count": self.wait_count,
             "producer_slot": self.producer_slot,
+            "release_slot": self.release_slot,
             "is_barrier": self.is_barrier,
             "barrier_scope": self.barrier_scope,
             "barrier_mem_flags": list(self.barrier_mem_flags),

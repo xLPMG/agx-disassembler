@@ -39,10 +39,10 @@ BLOCK LIVENESS:
   BB_0x0040: peak_half=17 peak_regs=10 | live_in=[r3h, r4h, r5l, r5h, r7l, r7h, r8l, r8h] | live_out=[none]
 
 SCOREBOARD / STALL SUMMARY:
-  async_producers=4 wait_points=1 barriers=0 max_in_flight=3 high_stalls=3
+  async_producers=4 wait_points=2 barriers=0 max_in_flight=3 high_stalls=3
 
 BLOCK STALLS:
-  BB_0x0040: async=4 waits=1 barriers=0 max_in_flight=3 min_dist=0 avg_dist=0.8 high_stalls=3
+  BB_0x0040: async=4 waits=2 barriers=0 max_in_flight=3 min_dist=0 avg_dist=0.8 high_stalls=3
 
 ASYNC DEPENDENCIES:
   0x0126(device_load:device) -> 0x0150(mma) [r4l,r4h] dist=2 alu=0 wait=0x0150 (severity=high)
