@@ -625,6 +625,55 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "sr_quad_is_first": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]]) {
+    out[0] = quad_is_first() ? 1u : 0u;
+}
+""",
+    ),
+    "sr_simd_is_first": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]]) {
+    out[0] = simd_is_first() ? 1u : 0u;
+}
+""",
+    ),
+    "sr_simd_is_first_div": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* in [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    if (in[tid] != 0u) {
+        out[tid] = simd_is_first() ? 1u : 0u;
+    }
+}
+""",
+    ),
+    "sr_active_count_add1": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device atomic_uint* acc [[buffer(0)]]) {
+    atomic_fetch_add_explicit(acc, 1u, memory_order_relaxed);
+}
+""",
+    ),
+    "sr_active_count_div": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device const uint* in [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    if (in[tid] != 0u) {
+        out[tid] = atomic_fetch_add_explicit(acc, 1u, memory_order_relaxed);
+    }
+}
+""",
+    ),
     "fimm_values": (
         "probe",
         _HEADER

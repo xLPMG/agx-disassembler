@@ -24,6 +24,9 @@ from agx_disasm.isa.base import (
 SR_NAMES: Dict[int, str] = {
     0x82: "lane_id",
     0x85: "simdgroup_id",
+    0x94: "active_thread_index_in_quad",
+    0x95: "active_thread_index_in_simdgroup",
+    0x97: "active_thread_count_in_simdgroup",
     0x98: "threads_per_tg.x",
     0x99: "threads_per_tg.y",
     0x9A: "threads_per_tg.z",
@@ -1631,7 +1634,7 @@ G15S_OPCODES = (
         length=_get_sr_length,
         kind="alu",
         summary="Reads a hardware special register (e.g., thread ID, threadgroup ID, or lane ID) into a 16-bit or 32-bit general-purpose register.",
-        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_more, get_sr_r16) + probes.control_flow + probes.mma + probes.high_regs (get_sr_lo vs get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd); bits 29-31 hold the GPR mov result field and the 8-byte tail follows the GPR mov tail layout, but their scoreboard role on get_sr is unverified: the icmp that reads an sr0x95 result names slot field + 1 in byte-7 bits 61-63 (probes.atomics atomic_ret_hp92, atomic_wait_hp*), while zext_u16 and 6-byte icmp read lane_id, simdgroup_id, and tgit.x results without a slot wait (probes.basic sr_lane_id, sr_sg_id, sr_tgit_x; probes.atomics tg_atomic_u32)",
+        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_dispatch_tptg, sr_quad_is_first vs sr_simd_is_first: byte 1 = 0x94/0x95 for active_thread_index_in_quad/active_thread_index_in_simdgroup, sr_simd_is_first_div, sr_active_count_add1, sr_active_count_div: uniform atomic_fetch_add(1u) elects 0x95 == 0 to add 0x97 and returns prev plus 0x95 per active lane) + probes.control_flow + probes.mma + probes.high_regs (get_sr_lo vs get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd); bits 29-31 hold the GPR mov result field and the 8-byte tail follows the GPR mov tail layout, but their scoreboard role on get_sr is unverified: the icmp that reads an active_thread_index_in_simdgroup result names slot field plus one in byte-7 bits 61-63 (probes.atomics atomic_ret_hp92, atomic_wait_hp*), while zext_u16 and 6-byte icmp read lane_id, simdgroup_id, and tgit.x results without a slot wait (probes.basic sr_lane_id, sr_sg_id, sr_tgit_x; probes.atomics tg_atomic_u32)",
         decode_operands=_decode_get_sr_operands,
     ),
     OpcodeSpec(

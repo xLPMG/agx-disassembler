@@ -790,6 +790,9 @@ class G15sIsaTests(unittest.TestCase):
             "04a81006"  # get_sr r0l, dispatch_tptg.x
             "14a91006"  # get_sr r1l, dispatch_tptg.y
             "24aa1006"  # get_sr r2l, dispatch_tptg.z
+            "04941006"  # get_sr r0l, active_thread_index_in_quad
+            "04951006"  # get_sr r0l, active_thread_index_in_simdgroup
+            "04971006"  # get_sr r0l, active_thread_count_in_simdgroup
             "0e000000"  # stop
         )
         res = _decode_hex(stream)
@@ -825,6 +828,9 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[14].operands, "r0l, dispatch_tptg.x")
         self.assertEqual(insts[15].operands, "r1l, dispatch_tptg.y")
         self.assertEqual(insts[16].operands, "r2l, dispatch_tptg.z")
+        self.assertEqual(insts[17].operands, "r0l, active_thread_index_in_quad")
+        self.assertEqual(insts[18].operands, "r0l, active_thread_index_in_simdgroup")
+        self.assertEqual(insts[19].operands, "r0l, active_thread_count_in_simdgroup")
 
     def test_icmp_and_exec_icmp_conditions(self) -> None:
         # Verified vectors from probes.conditions (applegpu_g15s).

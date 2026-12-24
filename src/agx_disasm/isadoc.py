@@ -809,7 +809,7 @@ def _render_overview(
     lines.append(
         "The table lists the special-register IDs that probe kernels read. The example probe is the "
         "smallest probe kernel that reads the register, and its Metal source in "
-        "[`probes/`](../probes) shows the matching attribute."
+        "[`probes/`](../probes) shows the matching attribute or operation."
     )
     lines.append("")
     lines.append("| ID | name | probe kernels | example probe |")
