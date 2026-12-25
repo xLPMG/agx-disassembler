@@ -791,12 +791,15 @@ def _render_overview(
         "value in `r(N+64)`, which compilers zero before the atomic."
     )
     lines.append(
-        "- Kernels with spill space address registers above r127 in 64-register banks: the 8-byte "
-        f"GPR {_rule_link(base, 'mov')} names a bank in bits 33-36 (bit 42 is the unverified bank "
-        "bit 4), so its source "
-        "`r(64 + n)` with bank `b` is register `r(64 * (b + 1) + n)`. The decoder keeps such "
-        "registers in r64..r127 window numbering and prints `bank=b`, because other writers of "
-        "banked registers carry no decoded bank."
+        "- Kernels with spill space address registers above r127 in 64-register banks, where window "
+        "register `r(64 + n)` with bank `b` is hardware register `r(64 * (b + 1) + n)`: the "
+        f"8-byte GPR {_rule_link(base, 'mov')} encodes a 7-bit bank in bits 33-36, 42-43, and 48; "
+        f"the 10-byte {_rule_link(base, 'mov_imm32')} encodes a 6-bit bank in bits 19-20 and "
+        f"65-68; {_rule_link(base, 'device_atomic')} encodes a 10-bit return-register bank in bits "
+        f"30-39; and 32-bit {_rule_link(base, 'bitop')} `lut0x0` with bit 37 encodes a 7-bit bank "
+        "in bits 44, 50-53, and 67-68. The decoder keeps banked registers in r64..r127 window "
+        "numbering and prints `bank=b` when `b` is non-zero, because other writers of banked "
+        "registers carry no decoded bank."
     )
     lines.append("")
 
@@ -933,7 +936,8 @@ def _render_overview(
         "29-31 plus one name the result slot that readers of the destination wait on, and bits 20, "
         "25, and 26 (bit 20 lowest) plus one name the release slot that the next writer of the "
         "source waits on. Release field 6 means no release slot, and field 7 selects "
-        f"{_rule_link(base, 'get_sr')}."
+        f"{_rule_link(base, 'get_sr')}, which shares the bits 29-31 result slot as a `move` "
+        "producer."
     )
     consumer_links: List[str] = []
     for name in _EXT_SLOT_WAIT_RULES:
@@ -943,8 +947,10 @@ def _render_overview(
         f"- Slot waits: {_rule_link(base, 'wait')} byte-1 bits 2-7 wait on slots 1-6; 8-byte "
         f"{mov_text} and {_rule_link(base, 'bitop')} bits 45-47 wait on slots 1-3 and bits 61-63 "
         f"on slots 4-6; bits 12-17 of {consumer_text} wait on slots 1-6; and bits "
-        f"29-31 of the {zero_text} name one slot to wait on. `SyncInfo.wait_mask` sets bit `s` "
-        "for slot `s`."
+        f"29-31 of the {zero_text}, byte-5 bits 45-47 of 6-byte {_rule_link(base, 'icmp')} and "
+        f"{_rule_link(base, 'icmpsel')}, and byte-7 bits 61-63 of 10-byte "
+        f"{_rule_link(base, 'icmp')} and 8- and 10-byte {_rule_link(base, 'icmpsel')} each name "
+        "one slot (1-6) to wait on. `SyncInfo.wait_mask` sets bit `s` for slot `s`."
     )
     lines.append(
         "- Other producers carry no decoded slot field. Other wait bits are single verified bits "

@@ -674,6 +674,104 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "sr_slots_1_6": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  uint3 tid [[thread_position_in_grid]],
+                  uint3 tgid [[threadgroup_position_in_grid]],
+                  uint3 tgit [[thread_position_in_threadgroup]],
+                  uint lane [[thread_index_in_simdgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]]) {
+    out[tid.x * 32u + 0u] = tid.x;
+    out[tid.x * 32u + 3u] = tid.y;
+    out[tid.x * 32u + 6u] = tid.z;
+    out[tid.x * 32u + 9u] = tgid.x;
+    out[tid.x * 32u + 12u] = tgid.y;
+    out[tid.x * 32u + 15u] = tgid.z;
+    out[tid.x * 32u + 18u] = tgit.x;
+    out[tid.x * 32u + 21u] = lane;
+    out[tid.x * 32u + 24u] = sg;
+}
+""",
+    ),
+    "sr_all6_slots": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  uint3 tid [[thread_position_in_grid]],
+                  uint3 tgit [[thread_position_in_threadgroup]],
+                  uint3 tgid [[threadgroup_position_in_grid]],
+                  uint3 tptg [[threads_per_threadgroup]],
+                  uint3 dtptg [[dispatch_threads_per_threadgroup]],
+                  uint lane [[thread_index_in_simdgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]],
+                  uint tgitl [[thread_index_in_threadgroup]]) {
+    out[0] = tid.x;
+    out[1] = tid.y;
+    out[2] = tid.z;
+    out[3] = tgit.x;
+    out[4] = tgit.y;
+    out[5] = tgit.z;
+    out[6] = tgid.x;
+    out[7] = tgid.y;
+    out[8] = tgid.z;
+    out[9] = tptg.x;
+    out[10] = tptg.y;
+    out[11] = tptg.z;
+    out[12] = dtptg.x;
+    out[13] = dtptg.y;
+    out[14] = dtptg.z;
+    out[15] = lane;
+    out[16] = sg;
+    out[17] = tgitl;
+    out[18] = simd_is_first() ? 1u : 0u;
+    out[19] = quad_is_first() ? 1u : 0u;
+}
+""",
+    ),
+    "sr_half_pack_lo": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device ushort2* out [[buffer(0)]],
+                  uint tid [[thread_position_in_grid]],
+                  uint lane [[thread_index_in_simdgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]]) {
+    out[tid] = ushort2((ushort)lane, (ushort)sg);
+}
+""",
+    ),
+    "sr_half_pack_hi": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device ushort2* out [[buffer(0)]],
+                  uint tid [[thread_position_in_grid]],
+                  uint lane [[thread_index_in_simdgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]]) {
+    out[tid] = ushort2((ushort)sg, (ushort)lane);
+}
+""",
+    ),
+    "sr_icmp_6b": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  uint3 tid [[thread_position_in_grid]],
+                  uint3 tgit [[thread_position_in_threadgroup]],
+                  uint3 tgid [[threadgroup_position_in_grid]],
+                  uint lane [[thread_index_in_simdgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]]) {
+    uint s = 0u;
+    if (tgit.x < 16u) { out[tid.x * 8u + 0u] = 1u; s += 1u; }
+    if (tgit.y < 16u) { out[tid.x * 8u + 1u] = 2u; s += 2u; }
+    if (lane < 8u)    { out[tid.x * 8u + 2u] = 3u; s += 4u; }
+    if (sg < 2u)      { out[tid.x * 8u + 3u] = 4u; s += 8u; }
+    if (tgid.x < 4u)  { out[tid.x * 8u + 4u] = 5u; s += 16u; }
+    if (tgid.y < 4u)  { out[tid.x * 8u + 5u] = 6u; s += 32u; }
+    out[tid.x * 8u + 6u] = s;
+}
+""",
+    ),
     "fimm_values": (
         "probe",
         _HEADER

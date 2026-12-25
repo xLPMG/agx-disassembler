@@ -160,7 +160,20 @@
         }
       ],
       "subop": "",
-      "sync": null,
+      "sync": {
+        "async_domain": "move",
+        "barrier_mem_flags": [],
+        "barrier_scope": "",
+        "is_async_producer": true,
+        "is_barrier": false,
+        "producer_slot": 1,
+        "raw_sync_bits": 0,
+        "release_slot": null,
+        "unverified_bits": 0,
+        "wait_count": null,
+        "wait_mask": 0,
+        "wait_slots": []
+      },
       "writes": [
         {
           "count": 1,
@@ -413,11 +426,11 @@
     "stats": [
       {
         "name": "total",
-        "value": 253587
+        "value": 160230
       },
       {
         "name": "backend",
-        "value": 63162
+        "value": 38775
       }
     ],
     "threadgroup_memory_bytes": 0,
@@ -519,17 +532,37 @@
     "barriers": [],
     "blocks": [
       {
-        "async_producers": 1,
-        "avg_distance": 0.0,
+        "async_producers": 2,
+        "avg_distance": 0.6666666666666666,
         "barrier_count": 0,
         "block_start": 64,
-        "high_stall_count": 1,
+        "high_stall_count": 3,
         "max_in_flight": 1,
         "min_distance": 0,
         "wait_points": 2
       }
     ],
     "dependencies": [
+      {
+        "alu_between": 0,
+        "async_domain": "move",
+        "barrier_between": false,
+        "consumer_mnemonic": "device_load",
+        "consumer_offset": 68,
+        "cross_block": false,
+        "has_explicit_wait": true,
+        "inst_distance": 0,
+        "loop_carried": false,
+        "producer_mnemonic": "get_sr",
+        "producer_offset": 64,
+        "producer_slot": 1,
+        "registers": [
+          "r1l",
+          "r1h"
+        ],
+        "severity": "high",
+        "wait_offset": 68
+      },
       {
         "alu_between": 0,
         "async_domain": "device",
@@ -549,12 +582,32 @@
         ],
         "severity": "high",
         "wait_offset": 82
+      },
+      {
+        "alu_between": 0,
+        "async_domain": "move",
+        "barrier_between": false,
+        "consumer_mnemonic": "device_store",
+        "consumer_offset": 88,
+        "cross_block": false,
+        "has_explicit_wait": true,
+        "inst_distance": 2,
+        "loop_carried": false,
+        "producer_mnemonic": "get_sr",
+        "producer_offset": 64,
+        "producer_slot": 1,
+        "registers": [
+          "r1l",
+          "r1h"
+        ],
+        "severity": "high",
+        "wait_offset": 68
       }
     ],
-    "high_stall_count": 1,
+    "high_stall_count": 3,
     "loop_summaries": [],
     "max_in_flight": 1,
-    "total_async_producers": 1,
+    "total_async_producers": 2,
     "total_barriers": 0,
     "total_wait_points": 2
   }

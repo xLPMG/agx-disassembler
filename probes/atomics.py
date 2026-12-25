@@ -65,7 +65,7 @@ def _lane_atomic(value: str, index: str) -> str:
     )
 
 
-def _imm_offset_atomic(element: int) -> str:
+def _imm_offset_atomic(element: int, op: str = "fetch_add") -> str:
     return (
         _HEADER
         + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
@@ -73,7 +73,7 @@ def _imm_offset_atomic(element: int) -> str:
                   device const uint* in [[buffer(2)]],
                   uint tid [[thread_position_in_grid]]) {{
     uint v = in[tid];
-    out[tid] = atomic_fetch_add_explicit(&acc[{element}], v, memory_order_relaxed) * 3u + v;
+    out[tid] = atomic_{op}_explicit(&acc[{element}], v, memory_order_relaxed) * 3u + v;
 }}
 """
     )
@@ -368,3 +368,164 @@ PROBES["mov_local_off"] = ("probe", _mov_local_probe(False))
 PROBES["mov_local_on"] = ("probe", _mov_local_probe(True))
 PROBES["atomic_bank_hp127"] = ("probe", _atomic_pressure_probe(127, 2))
 PROBES["atomic_bank_hp254"] = ("probe", _atomic_pressure_probe(254, 1))
+
+
+def _bank_sweep_probe(arr_len: int) -> str:
+    return (
+        _HEADER
+        + f"""kernel void probe(device atomic_uint* acc [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  device const uint* in [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint v0 = atomic_fetch_add_explicit(&acc[tid * 16u + 0u], 1u, memory_order_relaxed);
+    uint v1 = atomic_fetch_add_explicit(&acc[tid * 16u + 1u], 2u, memory_order_relaxed);
+    uint arr[{arr_len}];
+    for (uint i = 0; i < {arr_len}u; ++i) arr[i] = in[tid + i];
+    arr[in[tid] & {arr_len - 1}u] = tid ^ v0;
+    out[tid] = (v0 ^ v1) + arr[in[tid + 1u] & {arr_len - 1}u];
+}}
+"""
+    )
+
+
+for _arr_len in (256, 1024, 2048, 4096):
+    PROBES[f"atomic_bank_arr{_arr_len}"] = ("probe", _bank_sweep_probe(_arr_len))
+
+for _off in (16383, 16384, 16385, 16386, 20001, 20002, 65535, 131072):
+    PROBES[f"atomic_imm_off_{_off}"] = ("probe", _imm_offset_atomic(_off))
+
+PROBES["atomic_off_65537"] = ("probe", _imm_offset_atomic(65537))
+PROBES["atomic_off20000_sub"] = ("probe", _imm_offset_atomic(20000, op="fetch_sub"))
+PROBES["atomic_off20000_xchg"] = ("probe", _imm_offset_atomic(20000, op="exchange"))
+
+PROBES["atomic_base_u1"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device const uint* val [[buffer(0)]],
+                  device atomic_uint* buf [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = atomic_fetch_add_explicit(&buf[tid], val[tid], memory_order_relaxed);
+}
+""",
+)
+PROBES["atomic_base_u3"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device const uint* val [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  device const uint* dummy [[buffer(2)]],
+                  device atomic_uint* buf [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = atomic_fetch_add_explicit(&buf[tid], val[tid] + dummy[tid], memory_order_relaxed);
+}
+""",
+)
+PROBES["atomic_gpr_base_multi"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* b0 [[buffer(0)]],
+                  device atomic_uint* b1 [[buffer(1)]],
+                  device atomic_uint* b2 [[buffer(2)]],
+                  device atomic_uint* b3 [[buffer(3)]],
+                  device const uint* val [[buffer(4)]],
+                  device uint* out [[buffer(5)]],
+                  uint tid [[thread_position_in_grid]]) {
+    device atomic_uint* p0 = ((tid & 1u) != 0u) ? (b0 + tid) : (b1 + tid);
+    device atomic_uint* p1 = ((tid & 2u) != 0u) ? (b2 + tid) : (b3 + tid);
+    uint v = val[tid];
+    uint a0 = atomic_fetch_add_explicit(&p0[0], v, memory_order_relaxed);
+    uint b0v = atomic_fetch_add_explicit(&p1[0], v + 1u, memory_order_relaxed);
+    uint a1 = atomic_fetch_add_explicit(&p0[1], v + 2u, memory_order_relaxed);
+    uint b1v = atomic_fetch_add_explicit(&p1[1], v + 3u, memory_order_relaxed);
+    out[tid] = a0 ^ b0v ^ a1 ^ b1v;
+}
+""",
+)
+PROBES["atomic_u_idx"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  constant uint& idx [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = atomic_fetch_add_explicit(&buf[idx], val[tid], memory_order_relaxed);
+}
+""",
+)
+PROBES["atomic_idx_u16"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device const ushort* idx [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort i0 = idx[tid * 2u];
+    ushort i1 = idx[tid * 2u + 1u];
+    uint a = atomic_fetch_add_explicit(&buf[i0], val[tid], memory_order_relaxed);
+    uint b = atomic_fetch_add_explicit(&buf[i1], val[tid + 1u], memory_order_relaxed);
+    out[tid] = a ^ b;
+}
+""",
+)
+PROBES["atomic_idx_i16"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device const short* idx [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    short i0 = idx[tid * 2u];
+    short i1 = idx[tid * 2u + 1u];
+    uint a = atomic_fetch_add_explicit(&buf[i0], val[tid], memory_order_relaxed);
+    uint b = atomic_fetch_add_explicit(&buf[i1], val[tid + 1u], memory_order_relaxed);
+    out[tid] = a ^ b;
+}
+""",
+)
+PROBES["atomic_idx_i32"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device const int* idx [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    int i = idx[tid];
+    out[tid] = atomic_fetch_add_explicit(&buf[i], val[tid], memory_order_relaxed);
+}
+""",
+)
+PROBES["atomic_b64_dead"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device const uint* idx [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint v = val[tid];
+    uint i = idx[tid];
+    uint old = atomic_fetch_add_explicit(&buf[i], v, memory_order_relaxed);
+    out[tid] = old;
+}
+""",
+)
+PROBES["atomic_b64_live"] = (
+    "probe",
+    _HEADER
+    + """kernel void probe(device atomic_uint* buf [[buffer(0)]],
+                  device const uint* val [[buffer(1)]],
+                  device const uint* idx [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint v = val[tid];
+    uint i = idx[tid];
+    uint old = atomic_fetch_add_explicit(&buf[i], v, memory_order_relaxed);
+    out[tid] = old + i * 3u;
+}
+""",
+)

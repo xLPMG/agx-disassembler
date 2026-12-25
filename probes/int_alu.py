@@ -398,6 +398,90 @@ kernel void probe(constant Params& p [[buffer(0)]],
 }
 """,
     ),
+    "u16_idx_load_store": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* in [[buffer(0)]],
+                  device half* out [[buffer(1)]],
+                  device const ushort2* idx [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort2 i = idx[tid];
+    half a = in[i.x];
+    half b = in[i.y];
+    out[i.x] = a + b;
+    out[i.y] = a * b;
+}
+""",
+    ),
+    "u16_idx_dead": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* in [[buffer(0)]],
+                  device half* out [[buffer(1)]],
+                  device const ushort2* idx [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort2 i = idx[tid];
+    half a = in[i.x];
+    half b = in[i.y];
+    out[tid] = a + b;
+}
+""",
+    ),
+    "i16_idx_load_store": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* in [[buffer(0)]],
+                  device half* out [[buffer(1)]],
+                  device const short2* idx [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    short2 i = idx[tid];
+    half a = in[i.x];
+    half b = in[i.y];
+    out[i.x] = a + b;
+    out[i.y] = a - b;
+}
+""",
+    ),
+    "gpr_base_u16_idx": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* in0 [[buffer(0)]],
+                  device const half* in1 [[buffer(1)]],
+                  device half* out0 [[buffer(2)]],
+                  device half* out1 [[buffer(3)]],
+                  device const ushort2* idx [[buffer(4)]],
+                  uint tid [[thread_position_in_grid]]) {
+    device const half* p = ((tid & 1u) != 0u) ? in0 : in1;
+    device half* q = ((tid & 1u) != 0u) ? out0 : out1;
+    ushort2 i = idx[tid];
+    half a = p[i.x];
+    half b = p[i.y];
+    q[i.x] = a + b;
+    q[i.y] = a * b;
+}
+""",
+    ),
+    "gpr_base_imm": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in0 [[buffer(0)]],
+                  device const float* in1 [[buffer(1)]],
+                  device float* out0 [[buffer(2)]],
+                  device float* out1 [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    device const float* p = ((tid & 1u) != 0u) ? (in0 + tid * 13u + 1u) : (in1 + (tid ^ 5u) * 17u + 3u);
+    device float* q = ((tid & 1u) != 0u) ? (out0 + tid * 13u + 1u) : (out1 + (tid ^ 5u) * 17u + 3u);
+    float s = p[0] + p[1] + p[2] + p[3] + p[4] + p[5] + p[7] + p[8];
+    q[0] = s;
+    q[1] = s + 1.0f;
+    q[2] = s + 2.0f;
+    q[3] = s + 3.0f;
+    q[4] = s + 4.0f;
+    q[5] = s + 5.0f;
+    q[7] = s + 7.0f;
+}
+""",
+    ),
     "u16_sat_math": (
         "probe",
         _HEADER

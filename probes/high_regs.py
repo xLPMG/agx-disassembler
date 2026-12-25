@@ -151,6 +151,39 @@ def _mov_imm32_b19_u16_probe() -> str:
     )
 
 
+def _mov_imm32_bank_probe(arr_len: int) -> str:
+    nk = 36
+    k_decls = [f"    uint k{i} = {0x11111111 + i * 0x01010101}u;" for i in range(nk)]
+    k_body = [f"            k{i} ^= v[({i} + i) & 63u] + {0x101 + i * 0x11}u;" for i in range(nk)]
+    k_stores = [f"    out[tid * {nk + 1} + {i}] = k{i};" for i in range(nk)]
+    return (
+        _HEADER
+        + f"""kernel void probe(device const uint* in [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  constant uint& K [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {{
+    uint v[64];
+    for (int i = 0; i < 64; i++) v[i] = in[tid * 64 + i];
+{chr(10).join(k_decls)}
+    if (K > 0u) {{
+        for (uint i = 0; i < K; i++) {{
+{chr(10).join(k_body)}
+            for (int j = 0; j < 64; j++) v[j] += i;
+        }}
+    }}
+{chr(10).join(k_stores)}
+    uint s = 0;
+    for (int j = 0; j < 64; j++) s += v[j] * (uint)(j + 3);
+    uint arr[{arr_len}];
+    for (uint i = 0; i < {arr_len}u; ++i) arr[i] = in[tid + i];
+    arr[in[tid] & {arr_len - 1}u] = s;
+    s ^= arr[in[tid + 1u] & {arr_len - 1}u];
+    out[tid * {nk + 1} + {nk}] = s;
+}}
+"""
+    )
+
+
 _SR_TAIL = "    out[tid] = s ^ 0x12345678u;"
 _IMM_TAIL = """    for (int i = 0; i < COUNT; i++) out[tid * COUNT + i] = v[i] + 0x5a5a00u + i;
     out[0] = s;"""
@@ -172,6 +205,13 @@ PROBES: Dict[str, Tuple[str, str]] = {
     "mov_imm32_b19_r80_r95": ("probe", _mov_imm32_b19_probe(64, 36)),
     "mov_imm32_b19_u16": ("probe", _mov_imm32_b19_u16_probe()),
     "mov_imm32_b19_store": ("probe", _mov_imm32_b19_probe(64, 44, early_store=True)),
+    "mov_imm32_bank_arr64": ("probe", _mov_imm32_bank_probe(64)),
+    "mov_imm32_bank_arr128": ("probe", _mov_imm32_bank_probe(128)),
+    "mov_imm32_bank_arr192": ("probe", _mov_imm32_bank_probe(192)),
+    "mov_imm32_bank_arr256": ("probe", _mov_imm32_bank_probe(256)),
+    "mov_imm32_bank_arr512": ("probe", _mov_imm32_bank_probe(512)),
+    "mov_imm32_bank_arr1024": ("probe", _mov_imm32_bank_probe(1024)),
+    "mov_imm32_bank_arr2048": ("probe", _mov_imm32_bank_probe(2048)),
     "mov_zero_lo": ("probe", _pressure_probe(8, _ZERO_TAIL.replace("COUNT", "8"))),
     "mov_zero_hi": ("probe", _pressure_probe(48, _ZERO_TAIL.replace("COUNT", "48"))),
     "mov_gpr_hi": ("probe", _pressure_probe(80, _ZERO_TAIL.replace("COUNT", "80"))),

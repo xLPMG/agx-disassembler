@@ -89,7 +89,7 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(by_name["mem"].b, 2)
         self.assertEqual(by_name["mem"].delta, 2)
         self.assertEqual(by_name["high_stalls"].a, 0)
-        self.assertEqual(by_name["high_stalls"].b, 1)
+        self.assertEqual(by_name["high_stalls"].b, 3)
         # Metadata present only on A -> delta is None
         self.assertEqual(by_name["gpr_count"].a, 3)
         self.assertIsNone(by_name["gpr_count"].b)

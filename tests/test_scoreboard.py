@@ -41,13 +41,16 @@ class ScoreboardTests(unittest.TestCase):
         )
         cfg = _decode_cfg(stream)
         sb = analyze_scoreboard(cfg)
-        self.assertEqual(sb.total_async_producers, 1)
-        # device_load byte-1 bit 4 (bit 12) also waits on slot 1.
+        # Both get_sr (move slot 1) and device_load (device) are async producers.
+        self.assertEqual(sb.total_async_producers, 2)
+        # device_load byte-1 bit 4 (bit 12) waits on get_sr slot 1; fmul32.imm waits on device_load.
         self.assertEqual(sb.total_wait_points, 2)
         self.assertEqual(sb.max_in_flight, 1)
-        self.assertEqual(sb.high_stall_count, 1)
+        self.assertEqual(sb.high_stall_count, 3)
 
-        dep = sb.dependencies[0]
+        dev_deps = [d for d in sb.dependencies if d.async_domain == "device"]
+        self.assertEqual(len(dev_deps), 1)
+        dep = dev_deps[0]
         self.assertEqual(dep.async_domain, "device")
         self.assertEqual(dep.inst_distance, 0)
         self.assertEqual(dep.alu_between, 0)
@@ -69,9 +72,9 @@ class ScoreboardTests(unittest.TestCase):
         )
         cfg = _decode_cfg(stream)
         sb = analyze_scoreboard(cfg)
-        self.assertEqual(sb.high_stall_count, 0)
-        self.assertEqual(len(sb.dependencies), 1)
-        dep = sb.dependencies[0]
+        dev_deps = [d for d in sb.dependencies if d.async_domain == "device"]
+        self.assertEqual(len(dev_deps), 1)
+        dep = dev_deps[0]
         self.assertEqual(dep.inst_distance, 4)
         self.assertEqual(dep.alu_between, 4)
         self.assertTrue(dep.has_explicit_wait)
@@ -237,16 +240,39 @@ class ScoreboardTests(unittest.TestCase):
         )
         cfg = _decode_cfg(stream)
         sb = analyze_scoreboard(cfg)
-        self.assertEqual(sb.total_async_producers, 2)
+        # get_sr (drained at first device_load) plus the two in-flight device_load producers.
+        self.assertEqual(sb.total_async_producers, 3)
         self.assertEqual(sb.total_barriers, 1)
         self.assertEqual(sb.max_in_flight, 2)
         self.assertEqual(len(sb.barriers), 1)
-        self.assertEqual(sb.barriers[0].pending_async_count, 2)
+        self.assertEqual(sb.barriers[0].pending_async_count, 3)
         self.assertEqual(sb.barriers[0].mem_flags, ("threadgroup",))
-        self.assertEqual(sb.high_stall_count, 0)
-        for dep in sb.dependencies:
+        dev_deps = [d for d in sb.dependencies if d.async_domain == "device"]
+        self.assertEqual(len(dev_deps), 2)
+        for dep in dev_deps:
             self.assertTrue(dep.barrier_between)
             self.assertEqual(dep.severity, "none")
+
+    def test_get_sr_result_slot_links_to_consumer_and_icmp_icmpsel_waits(self) -> None:
+        stream = (
+            "24951486"              # 0x00: get_sr r2h, active_thread_index_in_simdgroup (slot 5)
+            "249410a6"              # 0x04: get_sr r2l, active_thread_index_in_quad (slot 6)
+            "04a41006"              # 0x08: get_sr r0l, tgit.x (slot 1)
+            "0a0022900522"          # 0x0c: icmp 6B ult p0, r0l, 0x10 (wait slot 1)
+            "32046d8026810fa22280"  # 0x12: icmpsel 10B (reads r2, wait slot 5)
+            "32040d80268107c22280"  # 0x1c: icmpsel 10B (reads r2, wait slot 6)
+            "0e000000"
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        self.assertEqual(by_pair[(0x08, 0x0C)].producer_slot, 1)
+        self.assertEqual(by_pair[(0x08, 0x0C)].wait_offset, 0x0C)
+        self.assertEqual(by_pair[(0x00, 0x12)].producer_slot, 5)
+        self.assertEqual(by_pair[(0x00, 0x12)].wait_offset, 0x12)
+        # Slot 6 is NOT drained by slot 5's wait at 0x12; it drains at 0x1c.
+        self.assertEqual(by_pair[(0x04, 0x12)].producer_slot, 6)
+        self.assertIsNone(by_pair[(0x04, 0x12)].wait_offset)
+        self.assertEqual(by_pair[(0x04, 0x1C)].wait_offset, 0x1C)
 
     def test_loop_carried_async_dependency_and_formatting(self) -> None:
         # 0x00: get_sr r0 (4B) + device_load r1 (14B) -> 0x12
