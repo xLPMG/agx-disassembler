@@ -154,6 +154,26 @@ class CfgTests(unittest.TestCase):
         unv_cfg = build_cfg(decode(unverified_bin))
         self.assertEqual(unv_cfg.edge_conditions, {})
 
+    def test_natural_loop_ignores_unreachable_predecessor(self) -> None:
+        # Reachable loop: 0x00 -> 0x02 (header) -> 0x04 (body/tail) -> 0x02, exits to 0x08 (stop).
+        # Unreachable dead block at 0x0a jumps into loop body 0x04; it must NOT join loop.blocks.
+        insts = (
+            _inst(0x00, "init", "alu"),
+            _inst(0x02, "hdr", "alu"),
+            _inst(0x04, "body", "alu"),
+            _inst(0x06, "b.loop", "branch", target=0x02),
+            _inst(0x08, "stop", "stop"),
+            _inst(0x0A, "dead_jump", "branch", target=0x04, note="unconditional"),
+        )
+        res = DecodeResult("test", 0x00, insts, 12, 12, 0, ())
+        cfg = build_cfg(res)
+
+        self.assertIn(0x0A, cfg.blocks)
+        self.assertEqual(len(cfg.loops), 1)
+        self.assertEqual(cfg.loops[0].header, 0x02)
+        self.assertEqual(cfg.loops[0].blocks, (0x02, 0x04))
+        self.assertNotIn(0x0A, cfg.loops[0].blocks)
+
 
 if __name__ == "__main__":
     unittest.main()

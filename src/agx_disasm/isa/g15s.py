@@ -105,23 +105,36 @@ def _ext_sync(
 
 
 def _float_alu_sync(raw: bytes) -> Optional[SyncInfo]:
-    """Decode scoreboard-slot waits in high bits (``0xE0``) of float ALU instructions.
+    """Decode scoreboard-slot waits in high bits of float ALU instructions.
 
-    6-byte non-ffma and 8-byte float ALU instructions carry a 3-bit packed wait slot
-    (1-6) in bits 5-7 of the last byte (verified across slots 1-6 in ``probes.metadata``
-    ``gpr_mid``, ``probes.convert`` ``f32_to_bf16``, and ``probes.spills`` ``high_pressure_loop``).
-    6-byte ``ffma`` stores ``s2`` in byte 5 and carries no wait field.
+    6-byte non-ffma and 8-byte ``ffma`` float ALU instructions carry a 3-bit packed
+    wait slot (1-6) in bits 5-7 of the last byte (verified across slots 1-6 in
+    ``probes.metadata`` ``gpr_mid``, ``probes.basic`` ``mem_const_off``, and
+    ``probes.spills`` ``high_pressure_loop``). 8-byte 2-source float ALU instructions
+    (e.g., ``probes.convert`` ``f32_to_bf16``) use the 6-bit tail bitmask layout
+    (bits 45-47 for slots 1-3 and bits 61-63 for slots 4-6). 6-byte ``ffma`` stores
+    ``s2`` in byte 5 and carries no wait field.
     """
     is_ffma = (raw[2] & 0x03) == 2
-    if (len(raw) == 6 and not is_ffma) or len(raw) == 8:
+    unverified = raw[2] & 0x20
+    if len(raw) == 8 and not is_ffma:
+        slot_mask = _tail_slot_mask(raw)
+        if slot_mask != 0:
+            return _slot_wait_sync(
+                slot_mask,
+                raw_sync_bits=(raw[5] & 0xE0) | ((raw[7] & 0xE0) << 8),
+                unverified_bits=unverified,
+            )
+        if unverified != 0:
+            return SyncInfo(raw_sync_bits=unverified, unverified_bits=unverified)
+        return None
+    if (len(raw) == 6 and not is_ffma) or (len(raw) == 8 and is_ffma):
         wait = _packed_slot_wait_sync(raw[-1])
-        unverified = raw[2] & 0x20
         if wait is not None:
             return replace(wait, unverified_bits=wait.unverified_bits | unverified)
         if unverified != 0:
             return SyncInfo(raw_sync_bits=unverified, unverified_bits=unverified)
         return None
-    unverified = raw[2] & 0x20
     if unverified != 0:
         return SyncInfo(raw_sync_bits=unverified, unverified_bits=unverified)
     return None
@@ -577,13 +590,19 @@ def _decode_mem_operands(data: bytes, offset: int, is_tg: bool, is_store: bool) 
         extra_parts.append(f", layout={layout_key:#x}")
 
     domain: AsyncDomain = "" if is_store else ("threadgroup" if is_tg else "device")
+    sync = _ext_sync(raw, is_async_producer=not is_store, async_domain=domain, slot_waits=True)
+    if not is_store:
+        slot_bit = 72 if is_tg else 70
+        slot_raw = extract_bits(raw, slot_bit, 3)
+        if slot_raw < 6:
+            sync = replace(sync, producer_slot=slot_raw + 1)
     return DecodedOperands(
         text=f"reg={data_reg.format()}, base={base_reg.format()}, idx={idx_text}{''.join(extra_parts)}",
         reads=tuple(reads),
         writes=tuple(writes),
         immediates=tuple(imms),
         fields=tuple(field_list),
-        sync=_ext_sync(raw, is_async_producer=not is_store, async_domain=domain, slot_waits=True),
+        sync=sync,
     )
 
 
@@ -2116,12 +2135,17 @@ def _decode_local_mem_operands(data: bytes, offset: int, is_store: bool) -> Deco
         slot = Immediate(value=raw[8] >> 2, width=6)
         reads = (idx_reg,)
         writes = (data_reg,)
+    sync = _ext_sync(raw, is_async_producer=not is_store, async_domain="" if is_store else "local")
+    if not is_store:
+        slot_raw = extract_bits(raw, 54, 3)
+        if slot_raw < 6:
+            sync = replace(sync, producer_slot=slot_raw + 1)
     return DecodedOperands(
         text=f"reg={data_reg.format()}, idx={idx_reg.format()}, slot={slot.format()}",
         reads=reads,
         writes=writes,
         immediates=(slot,),
-        sync=_ext_sync(raw, is_async_producer=not is_store, async_domain="" if is_store else "local"),
+        sync=sync,
         fields=(("data", data_reg), ("idx", idx_reg), ("slot", slot)),
     )
 
@@ -2275,7 +2299,7 @@ G15S_OPCODES = (
         length=14,
         kind="mem",
         summary="Issues an asynchronous scalar or vector load (8-bit, 16-bit, or 32-bit elements, up to four components) from device memory into general-purpose registers, with optional register, uniform, or immediate indexing and constant byte offset.",
-        provenance="probes.basic (ld_f32_*, ld_f16_*, ld_u16_*, ld_u32_*, ld_f32x2_*, ld_f32x4_*, mem_base_r_diff, mem_const_off) + probes.int_alu (u16_idx_load, u16_idx_load_store, u16_idx_dead, i16_idx_load_store, gpr_base_u16_idx, gpr_base_imm: base is 7 bits in bits 32-38 with bit 101 selecting GPR vs uniform base and bit 74 as the GPR-base last-use hint; bits 102-103 select immediate (0), GPR (1), or uniform (2, probes.mma coop_8 and mpp_matmul_*) index; bit 53 selects 32-bit vs 16-bit half-reg index; bits 77-87 encode an 11-bit constant byte offset verified across 0..768 bytes in mem_const_off, gpr_base_imm, and probes.mma sg_mma_diff_c)" + _EXT_SLOT_WAITS,
+        provenance="probes.basic (ld_f32_*, ld_f16_*, ld_u16_*, ld_u32_*, ld_f32x2_*, ld_f32x4_*, mem_base_r_diff, mem_const_off) + probes.int_alu (u16_idx_load, u16_idx_load_store, u16_idx_dead, i16_idx_load_store, gpr_base_u16_idx, gpr_base_imm: base is 7 bits in bits 32-38 with bit 101 selecting GPR vs uniform base and bit 74 as the GPR-base last-use hint; bits 102-103 select immediate (0), GPR (1), or uniform (2, probes.mma coop_8 and mpp_matmul_*) index; bit 53 selects 32-bit vs 16-bit half-reg index; bits 77-87 encode an 11-bit constant byte offset verified across 0..768 bytes in mem_const_off, gpr_base_imm, and probes.mma sg_mma_diff_c; bits 70-72 plus one encode scoreboard producer slot 1-6, verified across all 6 slots against consumer waits in probes.basic mem_const_off, probes.metadata gpr_mid, and probes.high_regs mov_imm32_bank_*)" + _EXT_SLOT_WAITS,
         decode_operands=_decode_device_load_operands,
     ),
     OpcodeSpec(
@@ -2285,7 +2309,7 @@ G15S_OPCODES = (
         length=14,
         kind="mem",
         summary="Issues an asynchronous scalar or vector load (16-bit or 32-bit elements, up to four components) from threadgroup memory into general-purpose registers, with an optional 11-bit constant byte offset.",
-        provenance="probes.mma (tg_ld_f16, tg_ld_f32, tg_ld_f16x4, mem_tg_variants, sg_load_f16_tg: layout key 0x24 selects half2) + probes.basic (mem_const_off: layout key 0x64 selects float2, and bits 77-87 encode an 11-bit constant byte offset)" + _EXT_SLOT_WAITS,
+        provenance="probes.mma (tg_ld_f16, tg_ld_f32, tg_ld_f16x4, mem_tg_variants, sg_load_f16_tg: layout key 0x24 selects half2; bits 72-74 plus one encode scoreboard producer slot 1-6, verified against consumer waits in mem_tg_variants, sg_load_f16_tg, and probes.metadata tg_128b) + probes.basic (mem_const_off: layout key 0x64 selects float2, and bits 77-87 encode an 11-bit constant byte offset)" + _EXT_SLOT_WAITS,
         decode_operands=_decode_tg_load_operands,
     ),
     OpcodeSpec(
@@ -2315,7 +2339,7 @@ G15S_OPCODES = (
         length=12,
         kind="mem",
         summary="Issues an asynchronous load from dynamically indexed per-thread local (spill) memory into general-purpose registers.",
-        provenance="probes.spills (high_pressure_loop: byte 8 encodes (slot << 2) | 1, matching local_store byte 8 slots 0..3) + probes.atomics (atomic_ret_hp100: byte 8 = 0x11 -> slot 4) + probes.high_regs (mov_imm32_bank_arr64..arr2048: byte 8 = 0x41 -> slot 0x10)",
+        provenance="probes.spills (high_pressure_loop: byte 8 encodes (slot << 2) | 1, matching local_store byte 8 slots 0..3) + probes.atomics (atomic_ret_hp100: byte 8 = 0x11 -> slot 4) + probes.high_regs (mov_imm32_bank_arr64..arr2048: byte 8 = 0x41 -> slot 0x10; mov_imm32_b19_u16: bits 54-56 plus one encode scoreboard producer slot 1-6, verified across all 6 slots against consumer waits)",
         decode_operands=_decode_local_load_operands,
     ),
     OpcodeSpec(
@@ -2335,7 +2359,7 @@ G15S_OPCODES = (
         length=_float_alu_length,
         kind="alu",
         summary="Computes floating-point addition, multiplication, fused multiply-add, or precision conversion (32-bit, mixed 16-bit, or bfloat16, with float immediate, uniform, negate, abs, and saturate forms).",
-        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, fimm_values) + probes.convert (f32_to_f16, f16_to_f32, f32_to_bf16) + probes.math (f32_min_max_clamp, f32_sfu_ops) + probes.conditions (early_ret_eq, u32_reg_lt, i32_reg_eq) + probes.metadata (gpr_high, gpr_mid, buf_with_const_u32, buf_with_const_struct, preamble_const_load_2) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32_to_bf16); 6-byte non-ffma and 8-byte forms pack wait slots 1-6 in high bits of the last byte",
+        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, fimm_values) + probes.convert (f32_to_f16, f16_to_f32, f32_to_bf16) + probes.math (f32_min_max_clamp, f32_sfu_ops) + probes.conditions (early_ret_eq, u32_reg_lt, i32_reg_eq) + probes.metadata (gpr_high, gpr_mid, buf_with_const_u32, buf_with_const_struct, preamble_const_load_2) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32_to_bf16); 6-byte non-ffma and 8-byte ffma forms pack wait slots 1-6 in high bits of the last byte, while 8-byte 2-source forms use the 6-bit tail bitmask (bits 45-47 and 61-63)",
         decode_operands=_decode_f32_alu_operands,
     ),
     OpcodeSpec(

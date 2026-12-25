@@ -135,6 +135,28 @@ class MetadataTests(unittest.TestCase):
         meta_dict = metadata_to_dict(meta)
         self.assertEqual(meta_dict["threadgroup_memory_bytes"], 1024)
 
+        # Unverified fields must not report FlatBuffer uoffset pointers as raw scalar integers
+        # or fabricate scalar widths across multi-byte padded inline regions.
+        gm_unv = meta.unverified_fields["__GPU_METADATA.f0"]
+        for ptr_field in ("f6", "f8", "f10", "f12", "f13", "f26", "f27", "f29"):
+            self.assertEqual(gm_unv[ptr_field]["kind"], "indirect_offset")
+        self.assertEqual(gm_unv["f15"]["kind"], "u8")
+        self.assertEqual(gm_unv["f15"]["value"], 1)
+        self.assertEqual(gm_unv["f16"]["kind"], "u8")
+
+        ld_unv = meta.unverified_fields["__GPU_LD_MD.f0"]
+        for ptr_field in ("f5", "f38", "f40", "f43"):
+            self.assertEqual(ld_unv[ptr_field]["kind"], "indirect_offset")
+        self.assertEqual(ld_unv["f29"]["kind"], "inline_bytes")
+        self.assertEqual(ld_unv["f29"]["max_bytes"], 14)
+        self.assertEqual(ld_unv["f39"]["kind"], "u8")
+        self.assertEqual(ld_unv["f39"]["value"], 2)
+
+        # Empty/no-op preamble must report no uniform register writes.
+        tg_pre = decode_preamble(binary)
+        assert tg_pre is not None
+        self.assertEqual(tg_pre.uniforms_written, ())
+
     def test_decode_preamble_and_padding(self) -> None:
         binary = KernelBinary(
             arch="applegpu_g15s",
@@ -151,6 +173,8 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(pre.active_bytes, 38)
         self.assertEqual(pre.padding_bytes, 26)
         self.assertEqual(pre.decode_result.unknown_bytes, 0)
+        # Only uniform-targeting preamble instructions (a717640c0000ac20 writing u6) populate uniforms_written.
+        self.assertEqual(pre.uniforms_written, ("u6",))
         # The constant buffer pointer is copied out of s4:s5 into the device_load base r0:r1.
         first = pre.decode_result.instructions[0]
         second = pre.decode_result.instructions[1]
@@ -164,6 +188,28 @@ class MetadataTests(unittest.TestCase):
         pre_dict = preamble_to_dict(pre)
         self.assertEqual(pre_dict["active_bytes"], 38)
         self.assertEqual(pre_dict["unknown_bytes"], 0)
+        self.assertEqual(pre_dict["uniforms_written"], ["u6"])
+
+        # Multi-uniform preamble writes (4B mov bit 26, 10B bitop bit 38, ext ALU b4&2==0)
+        # must be extracted as uN and sorted deterministically by numeric register index.
+        multi_pre_bytes = bytes.fromhex(
+            "db0a0904"                      # 4B mov writing u13 (bit 26 set)
+            "9f016410000800881504"          # iadd writing u8 (b4 & 2 == 0)
+            "6b010f00420000006000"          # bitop writing u6 (bit 38 set)
+            "9f015400030010a81615"          # scratch GPR iadd r0 (b4 & 2 != 0, ignored)
+            "0e000000"
+        )
+        multi_bin = KernelBinary(
+            arch="applegpu_g15s",
+            text=multi_pre_bytes + bytes.fromhex("0e000000"),
+            main_offset=len(multi_pre_bytes),
+            symbols={"_agc.main.constant_program": 0, "_agc.main": len(multi_pre_bytes)},
+            sha256="multi-pre",
+            source_path="multi_pre.archive",
+        )
+        multi_pre = decode_preamble(multi_bin)
+        assert multi_pre is not None
+        self.assertEqual(multi_pre.uniforms_written, ("u6", "u8", "u13"))
 
     def test_handles_empty_metadata_gracefully(self) -> None:
         binary = KernelBinary(

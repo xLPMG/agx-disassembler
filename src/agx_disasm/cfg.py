@@ -247,8 +247,9 @@ def _natural_loop_blocks(
     header: int,
     tail: int,
     preds: Dict[int, Set[int]],
+    reachable: Set[int],
 ) -> Set[int]:
-    """Collect blocks in the natural loop of back-edge ``tail -> header``."""
+    """Collect reachable blocks in the natural loop of back-edge ``tail -> header``."""
     body: Set[int] = {header}
     if tail == header:
         return body
@@ -257,7 +258,7 @@ def _natural_loop_blocks(
     while work:
         cur = work.popleft()
         for p in preds[cur]:
-            if p not in body:
+            if p in reachable and p not in body:
                 body.add(p)
                 work.append(p)
     return body
@@ -460,6 +461,7 @@ def build_cfg(result: DecodeResult) -> CFG:
 
     entry = grouped[0][0].offset
     dom = _compute_dominators(entry, block_starts, preds, succs)
+    reachable = set(dom.keys())
 
     loops_by_header: Dict[int, Tuple[Set[int], Set[int]]] = {}
     for u in block_starts:
@@ -471,7 +473,7 @@ def build_cfg(result: DecodeResult) -> CFG:
                     loops_by_header[h] = (set(), set())
                 tails, body = loops_by_header[h]
                 tails.add(u)
-                body |= _natural_loop_blocks(h, u, preds)
+                body |= _natural_loop_blocks(h, u, preds, reachable)
 
     loops = tuple(
         Loop(

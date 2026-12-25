@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from agx_disasm.decoder import DecodeResult, decode, format_instruction
+from agx_disasm.decoder import DecodeResult, Instruction, decode, format_instruction
 from agx_disasm.flatbuffers import FlatBuffer, Table
 from agx_disasm.isa import IsaProfile
+from agx_disasm.isa.base import Register, reg_u
 from agx_disasm.macho import KernelBinary
 
 # Provenance: probes.metadata differential suite on applegpu_g15s.
@@ -97,7 +98,8 @@ class PreambleSummary:
         active_bytes: Byte span up through the final non-``nop`` instruction.
         padding_bytes: Trailing ``nop`` (``0x0600``) alignment padding bytes.
         decode_result: Full ``DecodeResult`` across the preamble bytes.
-        uniforms_written: Sorted tuple of register names written in the active preamble.
+        uniforms_written: Sorted tuple of uniform register names (``uN``) written by
+            uniform-targeting instructions in the active preamble.
     """
 
     symbol_name: str
@@ -130,7 +132,9 @@ class PipelineMetadata:
         reflection_args: All reflected arguments and built-in attributes.
         stats: Compiler stats from ``__GPU_STATS_MD``.
         present_sections: Sorted tuple of metadata section names present on the binary.
-        unverified_fields: Scalar fields observed in metadata tables without differential isolation.
+        unverified_fields: Present metadata table fields without differential isolation,
+            recorded with raw inline offset, maximum byte span, raw hex bytes, and kind
+            (``"u8"``, ``"indirect_offset"``, or ``"inline_bytes"``).
     """
 
     kernel_name: str
@@ -148,10 +152,14 @@ class PipelineMetadata:
     reflection_args: Tuple[ArgumentReflection, ...]
     stats: Tuple[CompilerStat, ...]
     present_sections: Tuple[str, ...]
-    unverified_fields: Dict[str, Dict[str, int]]
+    unverified_fields: Dict[str, Dict[str, Dict[str, object]]]
 
 
-def _field_span_bytes(table: Table, field_index: int) -> int:
+def _field_max_span_bytes(table: Table, field_index: int) -> int:
+    """Return the upper-bound byte distance from ``field_index`` to the next field or table end.
+
+    This span may include alignment padding, so only a 1-byte span proves exact scalar width.
+    """
     pos = table.field_offset(field_index)
     if pos is None:
         return 0
@@ -163,40 +171,77 @@ def _field_span_bytes(table: Table, field_index: int) -> int:
     return (table.offset + min(next_offs)) - pos
 
 
-def _read_scalar_uint(table: Table, field_index: int, default: int = 0) -> int:
-    sz = _field_span_bytes(table, field_index)
-    if sz == 0:
-        return default
-    if sz == 1:
-        val = table.read_u8(field_index)
-    elif sz == 2:
-        val = table.read_u16(field_index)
-    elif sz >= 4:
-        val = table.read_u32(field_index)
-    else:
-        val = None
-    return val if val is not None else default
+def _indirect_offset_target(table: Table, field_index: int, rel: int, max_span: int) -> Optional[int]:
+    """Return the indirect target offset if ``field_index`` holds a valid FlatBuffer uoffset."""
+    if (rel % 4) != 0 or max_span < 4:
+        return None
+    uoff = table.read_u32(field_index)
+    if uoff is None or uoff < 4 or (uoff % 4) != 0:
+        return None
+    pos = table.offset + rel
+    target = pos + uoff
+    table_end = table.offset + table.table_size
+    if target < table_end or target >= len(table.buf):
+        return None
+    try:
+        sub = table.read_table(field_index)
+        if sub is not None:
+            return target
+    except ValueError:
+        pass
+    try:
+        vlen = table.read_vector_len(field_index)
+        if vlen is not None and target + 4 + vlen <= len(table.buf):
+            return target
+    except ValueError:
+        pass
+    return None
 
 
-def _collect_unverified_scalars(
+def _collect_unverified_fields(
     table: Table,
     verified: frozenset[int],
-) -> Dict[str, int]:
-    result: Dict[str, int] = {}
+) -> Dict[str, Dict[str, object]]:
+    """Collect unverified present fields without fabricating scalar widths or dereferencing uoffsets."""
+    result: Dict[str, Dict[str, object]] = {}
     for fi in table.present_fields():
         if fi in verified:
             continue
-        sz = _field_span_bytes(table, fi)
-        if sz == 1:
+        pos = table.field_offset(fi)
+        if pos is None:
+            continue
+        rel = pos - table.offset
+        max_span = _field_max_span_bytes(table, fi)
+        if max_span <= 0:
+            continue
+        raw_hex = table.buf[pos : pos + max_span].hex()
+        if max_span == 1:
             val = table.read_u8(fi)
-        elif sz == 2:
-            val = table.read_u16(fi)
-        elif sz >= 4:
-            val = table.read_u32(fi)
+            if val is not None:
+                result[f"f{fi}"] = {
+                    "offset": rel,
+                    "max_bytes": 1,
+                    "raw_hex": raw_hex,
+                    "kind": "u8",
+                    "value": val,
+                }
+            continue
+        target = _indirect_offset_target(table, fi, rel, max_span)
+        if target is not None:
+            result[f"f{fi}"] = {
+                "offset": rel,
+                "max_bytes": max_span,
+                "raw_hex": raw_hex,
+                "kind": "indirect_offset",
+                "target": target,
+            }
         else:
-            val = None
-        if val is not None:
-            result[f"f{fi}"] = val
+            result[f"f{fi}"] = {
+                "offset": rel,
+                "max_bytes": max_span,
+                "raw_hex": raw_hex,
+                "kind": "inline_bytes",
+            }
     return result
 
 
@@ -205,30 +250,34 @@ def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
 
     Provenance: probes.metadata (buf_1, buf_4, buf_with_const_u32, buf_with_const_struct,
     buf_sparse_bindings) + probes.control_flow (loop_dynamic_short) + probes.mma (sg_mma_f16_f32_acc):
-    - ``gm_f0.f4[]`` entries with ``f0 == 5`` bind 64-bit buffer pointers:
-      ``f1`` = buffer index (default 0), ``f2`` = starting 32-bit uniform reg (default 0).
-    - ``gm_f0.f2[]`` entries with ``f0 == 5`` bind inline preloaded constant buffers:
-      ``f1`` = buffer index (default 0), ``f2`` = 32-bit word count (default 1),
-      ``f3`` = starting 32-bit uniform reg (default 0).
+    - ``gm_f0.f4[]`` entries with ``f0 == 5`` (u8) bind 64-bit buffer pointers:
+      ``f1`` (u32) = buffer index (default 0), ``f2`` (u32) = starting 32-bit uniform reg (default 0).
+    - ``gm_f0.f2[]`` entries with ``f0 == 5`` (u8) bind inline preloaded constant buffers:
+      ``f1`` (u32) = buffer index (default 0), ``f2`` (u32) = 32-bit word count (default 1),
+      ``f3`` (u32) = starting 32-bit uniform reg (default 0).
     """
     mapping: Dict[int, str] = {}
     if gm_f0.field_offset(4) is not None:
         for entry in gm_f0.read_vector_tables(4):
-            kind = _read_scalar_uint(entry, 0, 0)
+            kind = entry.read_u8(0, 0)
             if kind != 5:
                 continue
-            buf_idx = _read_scalar_uint(entry, 1, 0)
-            u_start = _read_scalar_uint(entry, 2, 0)
+            buf_idx = entry.read_u32(1, 0)
+            u_start = entry.read_u32(2, 0)
+            if buf_idx is None or u_start is None:
+                continue
             mapping[buf_idx] = f"u{u_start}:u{u_start + 1}"
 
     if gm_f0.field_offset(2) is not None:
         for entry in gm_f0.read_vector_tables(2):
-            kind = _read_scalar_uint(entry, 0, 0)
+            kind = entry.read_u8(0, 0)
             if kind != 5:
                 continue
-            buf_idx = _read_scalar_uint(entry, 1, 0)
-            words = _read_scalar_uint(entry, 2, 1)
-            u_start = _read_scalar_uint(entry, 3, 0)
+            buf_idx = entry.read_u32(1, 0)
+            words = entry.read_u32(2, 1)
+            u_start = entry.read_u32(3, 0)
+            if buf_idx is None or words is None or u_start is None:
+                continue
             if words <= 1:
                 mapping[buf_idx] = f"u{u_start}"
             else:
@@ -283,7 +332,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
     bindings: List[BufferBinding] = []
     reflection_args: List[ArgumentReflection] = []
     stats: List[CompilerStat] = []
-    unverified_fields: Dict[str, Dict[str, int]] = {}
+    unverified_fields: Dict[str, Dict[str, Dict[str, object]]] = {}
     buf_uniform_map: Dict[int, str] = {}
 
     if "__GPU_METADATA" in sections and sections["__GPU_METADATA"]:
@@ -307,7 +356,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             dyn_tg_bytes = gm_f0.read_u32(9)
             uses_dynamic_tg = dyn_tg_bytes is not None and dyn_tg_bytes > 0
             buf_uniform_map = _extract_buffer_uniform_map(gm_f0)
-            unv = _collect_unverified_scalars(gm_f0, _VERIFIED_GPU_MD_F0_FIELDS)
+            unv = _collect_unverified_fields(gm_f0, _VERIFIED_GPU_MD_F0_FIELDS)
             if unv:
                 unverified_fields["__GPU_METADATA.f0"] = unv
 
@@ -333,7 +382,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             max_t = ld_f0.read_u32(31)
             if max_t is not None:
                 max_threads = max_t
-            unv_ld0 = _collect_unverified_scalars(ld_f0, _VERIFIED_LD_MD_F0_FIELDS)
+            unv_ld0 = _collect_unverified_fields(ld_f0, _VERIFIED_LD_MD_F0_FIELDS)
             if unv_ld0:
                 unverified_fields["__GPU_LD_MD.f0"] = unv_ld0
         ld_f3 = ld_root.read_table(3)
@@ -342,7 +391,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
                 max_t3 = ld_f3.read_u32(4)
                 if max_t3 is not None:
                     max_threads = max_t3
-            unv_ld3 = _collect_unverified_scalars(ld_f3, _VERIFIED_LD_MD_F3_FIELDS)
+            unv_ld3 = _collect_unverified_fields(ld_f3, _VERIFIED_LD_MD_F3_FIELDS)
             if unv_ld3:
                 unverified_fields["__GPU_LD_MD.f3"] = unv_ld3
 
@@ -459,6 +508,45 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
     )
 
 
+_PREAMBLE_EXT_UNIFORM_MNEMONICS = frozenset(
+    {
+        "iadd_isub",
+        "imad_imul",
+        "conv",
+        "asr",
+        "shift_extr",
+        "sfu",
+        "simd_shuffle",
+        "simd_reduce",
+    }
+)
+
+
+def _preamble_inst_writes_uniform(inst: Instruction) -> bool:
+    """Return True if a preamble instruction targets the uniform register file ``uN``.
+
+    Empirically verified across ``probes.metadata`` (``buf_with_const_u32``,
+    ``preamble_const_expr``), ``probes.conditions`` (``u32_uni_imm_*``), and
+    multi-uniform MPP preambles:
+    - 4-byte ``mov`` (``b0 & 0x07 == 3``) with bit 26 (``b3 & 0x04``) set.
+    - 10-byte ``bitop`` with bit 38 (``b4 & 0x40``) set.
+    - Extended 3-byte-header ALU instructions with bit 33 (``b4 & 0x02``) clear.
+    """
+    raw = inst.raw
+    if inst.mnemonic == "mov" and len(raw) == 4 and (raw[0] & 0x07) == 3:
+        return (raw[3] & 0x04) != 0
+    if inst.mnemonic == "bitop" and len(raw) == 10:
+        return (raw[4] & 0x40) != 0
+    if inst.mnemonic in _PREAMBLE_EXT_UNIFORM_MNEMONICS and len(raw) >= 8:
+        return (raw[4] & 0x02) == 0
+    return False
+
+
+def _uniform_reg_sort_key(reg: Register) -> Tuple[int, int, str]:
+    half_ord = 1 if reg.half == "h" else 0
+    return (reg.index, half_ord, reg.format())
+
+
 def decode_preamble(
     binary: KernelBinary,
     isa: Optional[IsaProfile] = None,
@@ -506,15 +594,21 @@ def decode_preamble(
             active_bytes = end_off
 
     padding_bytes = len(preamble_bytes) - active_bytes
-    written_regs: List[str] = []
-    seen_regs = set()
+    written_uniforms: Dict[str, Register] = {}
     for idx in range(last_active):
         inst = res.instructions[idx]
+        if not _preamble_inst_writes_uniform(inst):
+            continue
         for reg in inst.writes:
-            label = reg.format()
-            if label not in seen_regs:
-                seen_regs.add(label)
-                written_regs.append(label)
+            u_reg = reg_u(reg.index, width=reg.width, half=reg.half, count=reg.count)
+            label = u_reg.format()
+            if label not in written_uniforms:
+                written_uniforms[label] = u_reg
+
+    sorted_uniforms = tuple(
+        u_reg.format()
+        for u_reg in sorted(written_uniforms.values(), key=_uniform_reg_sort_key)
+    )
 
     return PreambleSummary(
         symbol_name=pre_symbol,
@@ -524,7 +618,7 @@ def decode_preamble(
         active_bytes=active_bytes,
         padding_bytes=padding_bytes,
         decode_result=res,
-        uniforms_written=tuple(written_regs),
+        uniforms_written=sorted_uniforms,
     )
 
 

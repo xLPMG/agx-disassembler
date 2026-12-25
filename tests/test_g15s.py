@@ -1185,7 +1185,8 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[8].operands, "fadd32 r0, |r0|, -r1")
         self.assertEqual(insts[9].operands, "fadd32.sat r0, r0, -0.0")
         self.assertEqual(insts[10].operands, "f32_to_bf16 r1l, r1, -0.0")
-        self.assertEqual(insts[10].sync.wait_slots, (4,))
+        assert insts[10].sync is not None
+        self.assertEqual(insts[10].sync.wait_slots, (6,))
         self.assertEqual(insts[11].operands, "fadd16 r61h, r58, -0.0")
         self.assertEqual(insts[11].writes, (reg_r(61, width=16, half="h"),))
         self.assertEqual(insts[12].operands, "fadd16 r76h, r68, -0.0")
@@ -1293,8 +1294,14 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[24].operands, "extr r1, r5, r1, 0x4")
         self.assertEqual(insts[24].reads, (reg_r(5), reg_r(1)))
         self.assertEqual(insts[25].operands, "reg=r6..r7, base=r2:r3, idx=imm(0x0), off=0x100")
+        assert insts[25].sync is not None
+        self.assertEqual(insts[25].sync.producer_slot, 1)
         self.assertEqual(insts[26].writes, (reg_r(5, width=16, half="l", count=2),))
+        assert insts[26].sync is not None
+        self.assertEqual(insts[26].sync.producer_slot, 6)
         self.assertEqual(insts[27].reads, (reg_u(20, width=64), reg_u(4)))
+        assert insts[27].sync is not None
+        self.assertEqual(insts[27].sync.producer_slot, 6)
         self.assertEqual(insts[28].writes, (reg_s(14, width=32, count=2),))
         self.assertEqual(insts[29].writes, (reg_s(3),))
         self.assertEqual(insts[29].reads, (reg_r(93),))

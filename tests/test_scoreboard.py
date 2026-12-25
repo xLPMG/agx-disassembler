@@ -46,16 +46,24 @@ class ScoreboardTests(unittest.TestCase):
         # device_load byte-1 bit 4 (bit 12) waits on get_sr slot 1; fmul32.imm waits on device_load.
         self.assertEqual(sb.total_wait_points, 2)
         self.assertEqual(sb.max_in_flight, 1)
-        self.assertEqual(sb.high_stall_count, 3)
+        self.assertEqual(sb.high_stall_count, 2)
 
         dev_deps = [d for d in sb.dependencies if d.async_domain == "device"]
         self.assertEqual(len(dev_deps), 1)
         dep = dev_deps[0]
         self.assertEqual(dep.async_domain, "device")
+        self.assertEqual(dep.producer_slot, 6)
         self.assertEqual(dep.inst_distance, 0)
         self.assertEqual(dep.alu_between, 0)
         self.assertTrue(dep.has_explicit_wait)
         self.assertEqual(dep.severity, "high")
+
+        # The second read of r1 (at device_store 0x18) was already drained at 0x04
+        # and must not be re-scored as a fresh high stall.
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        self.assertEqual(by_pair[(0x00, 0x04)].severity, "high")
+        self.assertEqual(by_pair[(0x00, 0x18)].wait_offset, 0x04)
+        self.assertEqual(by_pair[(0x00, 0x18)].severity, "none")
 
     def test_four_independent_alu_ops_hide_latency_to_low_stall(self) -> None:
         indep_conv = "a707540403048c20"       # conv u32_to_f32 r2, r1 (no wait)
@@ -179,20 +187,24 @@ class ScoreboardTests(unittest.TestCase):
         sb = analyze_scoreboard(_decode_cfg(stream))
         self.assertEqual(len(sb.dependencies), 2)
         self.assertEqual(sb.dependencies[0].wait_offset, 0x0E)
+        self.assertEqual(sb.dependencies[0].severity, "high")
         self.assertEqual(sb.dependencies[1].wait_offset, 0x0E)
+        self.assertEqual(sb.dependencies[1].severity, "none")
+        self.assertEqual(sb.high_stall_count, 1)
 
-    def test_multi_slot_wait_drains_matching_slots_and_untagged_fallback(self) -> None:
+    def test_multi_slot_wait_drains_only_matching_slots(self) -> None:
         # Bit 12 (a slot-1 wait) is cleared on every producer so only the wait instruction drains.
+        # 0x00 device_load uses slot 6 (bits 70-72 = 5), so wait slots=1,2 must NOT drain it.
         stream = (
-            "6700440000012000510100404600"  # 0x00: device_load reg=r0 (producer_slot=None)
-            "6701540000800100004200002000"  # 0x0e: device_atomic add r64 (slot 1)
-            "6701541000802f00004404002000"  # 0x1c: device_atomic add r80 (slot 2)
-            "6701540400800100004a08002000"  # 0x2a: device_atomic add r68 (slot 5)
+            "6700440000012000510100404600"  # 0x00: device_load reg=r0 (slot 6)
+            "6701540000800100004200002000"  # 0x0e: device_atomic add s0 (slot 1)
+            "6701541000802f00004404002000"  # 0x1c: device_atomic add s16 (slot 2)
+            "6701540400800100004a08002000"  # 0x2a: device_atomic add s4 (slot 5)
             "060c"                          # 0x38: wait slots=1,2
             "09051c010000"                  # 0x3a: fadd32 r0, r2, r0 (consumes r0, no wait)
-            "0c8010a5"                      # 0x40: mov r0, r64 (no wait)
-            "2ca00801"                      # 0x44: mov r2, r80 (no wait)
-            "1c880801"                      # 0x48: mov r1, r68 (no wait)
+            "0c8010a5"                      # 0x40: mov r0, s0 (no wait)
+            "2ca00801"                      # 0x44: mov r2, s16 (no wait)
+            "1c880801"                      # 0x48: mov r1, s4 (no wait)
             "0e000000"                      # 0x4c: stop
         )
         sb = analyze_scoreboard(_decode_cfg(stream))
@@ -200,12 +212,52 @@ class ScoreboardTests(unittest.TestCase):
         for dep in sb.dependencies:
             by_prod[dep.producer_offset] = dep
 
-        self.assertEqual(by_prod[0x00].wait_offset, 0x38)
-        self.assertIsNone(by_prod[0x00].producer_slot)
+        self.assertEqual(by_prod[0x00].producer_slot, 6)
+        self.assertIsNone(by_prod[0x00].wait_offset)
+        self.assertFalse(by_prod[0x00].has_explicit_wait)
         self.assertEqual(by_prod[0x0E].wait_offset, 0x38)
         self.assertEqual(by_prod[0x1C].wait_offset, 0x38)
         self.assertIsNone(by_prod[0x2A].wait_offset)
         self.assertFalse(by_prod[0x2A].has_explicit_wait)
+
+    def test_slot_specific_wait_does_not_drain_unrelated_load_or_untagged_mma(self) -> None:
+        # Mirrors examples/03_threadgroup_barrier: 0x0016 waits on slot 1 (for 0x0012 get_sr)
+        # and must not falsely drain 0x0004 device_load (slot 6), which is drained at 0x002a.
+        tg_stream = (
+            "1ca01006"                      # 0x00: get_sr r1, tid.x (slot 1)
+            "6710440000012000510100404600"  # 0x04: device_load r0 (wait 1, prod slot 6)
+            "24a71006"                      # 0x12: get_sr r2l, tgit_linear (slot 1)
+            "2b050fbf102200000000"          # 0x16: bitop and r2, r2, 0x3f (wait slot 1)
+            "23040681160a00000000"          # 0x20: bitop xor r2h, r2l, 0x1
+            "e702560008088000440200300200"  # 0x2a: threadgroup_store r0, idx=r2l (wait slot 6)
+            "070454610900"                  # 0x38: threadgroup_barrier
+            "67025400080a8000440d00c00800"  # 0x3e: threadgroup_load r0, idx=r2h (prod slot 6)
+            "e700560001012100110000901100"  # 0x4c: device_store r0, idx=r1 (wait slot 6)
+            "0e000000"                      # 0x5a: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(tg_stream))
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        self.assertEqual(by_pair[(0x04, 0x2A)].producer_slot, 6)
+        self.assertEqual(by_pair[(0x04, 0x2A)].wait_offset, 0x2A)
+        self.assertEqual(by_pair[(0x3E, 0x4C)].producer_slot, 6)
+        self.assertEqual(by_pair[(0x3E, 0x4C)].wait_offset, 0x4C)
+        # All three prior async ops were drained before the barrier at 0x38.
+        self.assertEqual(len(sb.barriers), 1)
+        self.assertEqual(sb.barriers[0].pending_async_count, 0)
+
+        # An untagged producer (mma, producer_slot=None) must not be drained by a slot-1 wait.
+        mma_stream = (
+            "cf025400018407004a402400"      # 0x00: mma mul.f32 r0..r1 (producer_slot=None)
+            "0604"                          # 0x0c: wait slots=1 (unrelated slot)
+            "e700540000000000190100900800"  # 0x0e: device_store r0..r1 (no wait)
+            "0e000000"
+        )
+        mma_sb = analyze_scoreboard(_decode_cfg(mma_stream))
+        mma_deps = [d for d in mma_sb.dependencies if d.producer_offset == 0x00]
+        self.assertEqual(len(mma_deps), 1)
+        self.assertIsNone(mma_deps[0].producer_slot)
+        self.assertIsNone(mma_deps[0].wait_offset)
+        self.assertFalse(mma_deps[0].has_explicit_wait)
 
     def test_mov_copy_result_slot_links_to_reader_wait(self) -> None:
         # probes.atomics mov_slot_chain_*: the copy's result slot (bits 29-31 + 1) matches the
@@ -245,7 +297,9 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(sb.total_barriers, 1)
         self.assertEqual(sb.max_in_flight, 2)
         self.assertEqual(len(sb.barriers), 1)
-        self.assertEqual(sb.barriers[0].pending_async_count, 3)
+        # get_sr was already drained at the first device_load, leaving only the 2 device loads pending.
+        self.assertEqual(sb.barriers[0].pending_async_count, 2)
+        self.assertEqual(sb.barriers[0].pending_domains, ("device",))
         self.assertEqual(sb.barriers[0].mem_flags, ("threadgroup",))
         dev_deps = [d for d in sb.dependencies if d.async_domain == "device"]
         self.assertEqual(len(dev_deps), 2)
@@ -300,6 +354,15 @@ class ScoreboardTests(unittest.TestCase):
         self.assertGreaterEqual(ls.loop_carried_deps, 1)
         self.assertTrue(any(dep.loop_carried for dep in sb.dependencies))
 
+        # Must-wait join semantics: 0x04 enters the loop header 0x12 un-waited, so 0x04 -> 0x12
+        # must NOT inherit a causally impossible wait at 0x24 from the back-edge; by contrast,
+        # loop-carried 0x16 -> 0x12 only arrives via the back-edge after waiting at 0x24.
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        self.assertIsNone(by_pair[(0x04, 0x12)].wait_offset)
+        self.assertFalse(by_pair[(0x04, 0x12)].has_explicit_wait)
+        self.assertEqual(by_pair[(0x16, 0x12)].wait_offset, 0x24)
+        self.assertTrue(by_pair[(0x16, 0x12)].loop_carried)
+
         report = format_scoreboard(cfg, sb)
         self.assertIn("SCOREBOARD / STALL SUMMARY:", report)
         self.assertIn("LOOP STALLS:", report)
@@ -312,6 +375,24 @@ class ScoreboardTests(unittest.TestCase):
         sb_dict = scoreboard_to_dict(sb)
         self.assertEqual(sb_dict["total_async_producers"], sb.total_async_producers)
         self.assertIn("dependencies", sb_dict)
+
+    def test_diamond_join_uses_must_wait_semantics(self) -> None:
+        # 0x00: device_load r0 (slot 6, 14B) + jmp_exec_none -> 0x1a (10B, skips wait at 0x18)
+        # 0x18: wait slots=6 (2B) -> falls through to 0x1a
+        # 0x1a: device_store r0 (14B, no wait) + stop (4B)
+        # Because the taken path 0x00 -> 0x1a did not wait, 0x00 is NOT guaranteed drained at 0x1a.
+        rel_skip = struct.pack("<q", 12)[:6].hex()  # 0x0e + 12 = 0x1a
+        stream = (
+            "6700440000012000510100404600"  # 0x00: device_load reg=r0 (slot 6)
+            f"0f0154{rel_skip}00"           # 0x0e: jmp_exec_none -> 0x1a
+            "0680"                          # 0x18: wait slots=6 (only on fallthrough arm)
+            "e700540001012100110000901100"  # 0x1a: device_store reg=r0 (no wait)
+            "0e000000"                      # 0x28: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        self.assertIsNone(by_pair[(0x00, 0x1A)].wait_offset)
+        self.assertFalse(by_pair[(0x00, 0x1A)].has_explicit_wait)
 
 
 if __name__ == "__main__":

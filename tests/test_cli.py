@@ -322,7 +322,7 @@ class CliTests(unittest.TestCase):
         )
         stalls_out = self._run_cli(["disasm", "--stalls", "stalls.archive"], binary)
         self.assertIn("SCOREBOARD / STALL SUMMARY:", stalls_out)
-        self.assertIn("high_stalls=3", stalls_out)
+        self.assertIn("high_stalls=2", stalls_out)
 
         dot_out = self._run_cli(["disasm", "--dot", "--stalls", "stalls.archive"], binary)
         # The device_load waits on slot 1 (bit 12) and the fmul32.imm on its own wait code.
@@ -333,7 +333,7 @@ class CliTests(unittest.TestCase):
         json_out = self._run_cli(["disasm", "--json", "stalls.archive"], binary)
         payload = json.loads(json_out)
         self.assertIn("scoreboard", payload)
-        self.assertEqual(payload["scoreboard"]["high_stall_count"], 3)
+        self.assertEqual(payload["scoreboard"]["high_stall_count"], 2)
         self.assertIsNotNone(payload["instructions"][1]["sync"])
         self.assertTrue(payload["instructions"][1]["sync"]["is_async_producer"])
 
@@ -371,7 +371,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("tg_mem=1024B", summary_out)
         self.assertIn("DATAFLOW:", summary_out)
         self.assertIn("SCOREBOARD / STALLS:", summary_out)
-        self.assertIn("high_stalls=3", summary_out)
+        self.assertIn("high_stalls=2", summary_out)
         self.assertIn("mnemonics:", summary_out)
         self.assertIn("device_load=1", summary_out)
         self.assertIn("subops:", summary_out)

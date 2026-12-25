@@ -83,11 +83,11 @@ The following table summarizes the sync behaviour decoded in probe hits:
 | [`mov`](#rule-9) |  |  |  | 1, 6 |  |  |
 | [`device_atomic`](#rule-12) | atomic | 1, 2, 3, 4, 5, 6 |  | 1, 2, 3, 4, 5, 6 |  |  |
 | [`threadgroup_atomic`](#rule-13) | atomic |  |  |  | 1 |  |
-| [`device_load`](#rule-14) | device |  |  | 1, 2, 3, 4, 5, 6 |  |  |
-| [`threadgroup_load`](#rule-15) | threadgroup |  |  | 1 |  |  |
+| [`device_load`](#rule-14) | device | 1, 2, 3, 4, 5, 6 |  | 1, 2, 3, 4, 5, 6 |  |  |
+| [`threadgroup_load`](#rule-15) | threadgroup | 1, 3, 4, 5, 6 |  | 1 |  |  |
 | [`device_store`](#rule-16) |  |  |  | 1, 2, 3, 4, 5, 6 |  |  |
 | [`threadgroup_store`](#rule-17) |  |  |  | 6 |  |  |
-| [`local_load`](#rule-18) | local |  |  |  | 60 |  |
+| [`local_load`](#rule-18) | local | 1, 2, 3, 4, 5, 6 |  |  | 60 |  |
 | [`local_store`](#rule-19) |  |  |  |  | 16 |  |
 | [`f32_alu`](#rule-20) |  |  |  | 1, 2, 3, 4, 5, 6 |  |  |
 | [`f16_alu`](#rule-21) |  |  |  | 1, 6 |  |  |
@@ -1011,7 +1011,7 @@ Fields:
   | 8 | `a.width` |
   | 9..14 | `a[1..6]` |
   | 15..16 | — |
-  | 17 | `op, b.kind, c.present / op, a[7], b.kind, c.present / op, dst[7], a[7], b.kind, c.present` |
+  | 17 | `op, b.kind, c.present / op, a[7], b.kind, c.present / op, dst[7], a[7], b.kind, c.present / op, b.kind, c.present, sync` |
   | 18 | `length` |
   | 19 | — |
   | 20 | `b[7]` |
@@ -1029,7 +1029,8 @@ Fields:
   | 41 | `b.kind` |
   | 42..43 | — |
   | 44 | `dst[7]` |
-  | 45..53 | — |
+  | 45..47 | `sync` |
+  | 48..53 | — |
   | 54 | `op` |
   | 55..60 | — |
   | 61..63 | `sync` |
@@ -1170,7 +1171,7 @@ Provenance:
 - probes.conditions (early\_ret\_eq, u32\_reg\_lt, i32\_reg\_eq)
 - probes.metadata (gpr\_high, gpr\_mid, buf\_with\_const\_u32, buf\_with\_const\_struct, preamble\_const\_load\_2)
 - probes.mpp\_large (coop\_64x128\_sg4\_f16, mm128x64\_sg4\_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32\_to\_bf16)
-- 6-byte non-ffma and 8-byte forms pack wait slots 1-6 in high bits of the last byte
+- 6-byte non-ffma and 8-byte ffma forms pack wait slots 1-6 in high bits of the last byte, while 8-byte 2-source forms use the 6-bit tail bitmask (bits 45-47 and 61-63)
 
 <a id="rule-21"></a>
 
@@ -1274,7 +1275,7 @@ Fields:
   | 8..14 | `a[0..6]` |
   | 15 | — |
   | 16 | `rule` |
-  | 17 | `op, a.kind, b.kind, c.present / op, a.kind, c.present` |
+  | 17 | `op, a.kind, b.kind, c.present, sync / op, a.kind, c.present, sync` |
   | 18 | `length` |
   | 19..20 | — |
   | 21 | `sync.raw` |
@@ -4002,7 +4003,8 @@ Fields:
   | 67 | `data.width / data.width, layout.present` |
   | 68 | `data.width` |
   | 69 | `data.width, layout.present` |
-  | 70..76 | — |
+  | 70..72 | `sync` |
+  | 73..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..100 | — |
   | 101 | `base.kind` |
@@ -4029,7 +4031,8 @@ Fields:
   | 64..65 | `data.width, layout.present` |
   | 66..68 | `data.width` |
   | 69 | `data.width, layout.present` |
-  | 70..76 | — |
+  | 70..72 | `sync` |
+  | 73..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..100 | — |
   | 101 | `base.kind` |
@@ -4058,7 +4061,8 @@ Fields:
   | 66 | `data.width / data.width, layout.present / layout.present` |
   | 67..68 | `data.width` |
   | 69 | `data.width, layout.present / —` |
-  | 70..76 | — |
+  | 70..72 | `sync` |
+  | 73..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..100 | — |
   | 101 | `base.kind` |
@@ -4084,7 +4088,8 @@ Fields:
   | 66..67 | `data.width / data.width, layout.present` |
   | 68 | `data.width` |
   | 69 | `data.width, layout.present` |
-  | 70..76 | — |
+  | 70..72 | `sync` |
+  | 73..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..100 | — |
   | 101 | `base.kind` |
@@ -4109,7 +4114,9 @@ Fields:
   | 53 | `idx.width` |
   | 54..63 | — |
   | 64..68 | `layout.present` |
-  | 69..76 | — |
+  | 69 | — |
+  | 70..72 | `sync` |
+  | 73..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..100 | — |
   | 101 | `base.kind` |
@@ -4128,7 +4135,7 @@ Examples:
 Provenance:
 
 - probes.basic (ld\_f32\_\*, ld\_f16\_\*, ld\_u16\_\*, ld\_u32\_\*, ld\_f32x2\_\*, ld\_f32x4\_\*, mem\_base\_r\_diff, mem\_const\_off)
-- probes.int\_alu (u16\_idx\_load, u16\_idx\_load\_store, u16\_idx\_dead, i16\_idx\_load\_store, gpr\_base\_u16\_idx, gpr\_base\_imm: base is 7 bits in bits 32-38 with bit 101 selecting GPR vs uniform base and bit 74 as the GPR-base last-use hint; bits 102-103 select immediate (0), GPR (1), or uniform (2, probes.mma coop\_8 and mpp\_matmul\_\*) index; bit 53 selects 32-bit vs 16-bit half-reg index; bits 77-87 encode an 11-bit constant byte offset verified across 0..768 bytes in mem\_const\_off, gpr\_base\_imm, and probes.mma sg\_mma\_diff\_c)
+- probes.int\_alu (u16\_idx\_load, u16\_idx\_load\_store, u16\_idx\_dead, i16\_idx\_load\_store, gpr\_base\_u16\_idx, gpr\_base\_imm: base is 7 bits in bits 32-38 with bit 101 selecting GPR vs uniform base and bit 74 as the GPR-base last-use hint; bits 102-103 select immediate (0), GPR (1), or uniform (2, probes.mma coop\_8 and mpp\_matmul\_\*) index; bit 53 selects 32-bit vs 16-bit half-reg index; bits 77-87 encode an 11-bit constant byte offset verified across 0..768 bytes in mem\_const\_off, gpr\_base\_imm, and probes.mma sg\_mma\_diff\_c; bits 70-72 plus one encode scoreboard producer slot 1-6, verified across all 6 slots against consumer waits in probes.basic mem\_const\_off, probes.metadata gpr\_mid, and probes.high\_regs mov\_imm32\_bank\_\*)
 - bits 12-17 wait on scoreboard slots 1-6 (probes.atomics mov\_slot\_\*, probes.high\_regs mov\_gpr\_hi, probes.mpp\_large: the first reader of a GPR mov or get\_sr result with slot s sets bit 11 + s)
 
 <a id="rule-15"></a>
@@ -4172,7 +4179,9 @@ Fields:
   | 68 | `data.width, layout.present / layout.present / data.width` |
   | 69 | `data.width / data.width, layout.present` |
   | 70 | `data.width` |
-  | 71..76 | — |
+  | 71 | — |
+  | 72..74 | `sync` |
+  | 75..76 | — |
   | 77..87 | `off[0..10]` |
   | 88..111 | — |
 
@@ -4187,7 +4196,7 @@ Examples:
 
 Provenance:
 
-- probes.mma (tg\_ld\_f16, tg\_ld\_f32, tg\_ld\_f16x4, mem\_tg\_variants, sg\_load\_f16\_tg: layout key 0x24 selects half2)
+- probes.mma (tg\_ld\_f16, tg\_ld\_f32, tg\_ld\_f16x4, mem\_tg\_variants, sg\_load\_f16\_tg: layout key 0x24 selects half2; bits 72-74 plus one encode scoreboard producer slot 1-6, verified against consumer waits in mem\_tg\_variants, sg\_load\_f16\_tg, and probes.metadata tg\_128b)
 - probes.basic (mem\_const\_off: layout key 0x64 selects float2, and bits 77-87 encode an 11-bit constant byte offset)
 - bits 12-17 wait on scoreboard slots 1-6 (probes.atomics mov\_slot\_\*, probes.high\_regs mov\_gpr\_hi, probes.mpp\_large: the first reader of a GPR mov or get\_sr result with slot s sets bit 11 + s)
 
@@ -4455,7 +4464,8 @@ Fields:
   | 40..47 | — |
   | 48..52 | `data.width` |
   | 53 | `data.width / —` |
-  | 54..65 | — |
+  | 54..56 | `sync` |
+  | 57..65 | — |
   | 66..71 | `slot[0..5]` |
   | 72..95 | — |
 
@@ -4472,7 +4482,7 @@ Provenance:
 
 - probes.spills (high\_pressure\_loop: byte 8 encodes (slot &lt;&lt; 2) \| 1, matching local\_store byte 8 slots 0..3)
 - probes.atomics (atomic\_ret\_hp100: byte 8 = 0x11 -&gt; slot 4)
-- probes.high\_regs (mov\_imm32\_bank\_arr64..arr2048: byte 8 = 0x41 -&gt; slot 0x10)
+- probes.high\_regs (mov\_imm32\_bank\_arr64..arr2048: byte 8 = 0x41 -&gt; slot 0x10; mov\_imm32\_b19\_u16: bits 54-56 plus one encode scoreboard producer slot 1-6, verified across all 6 slots against consumer waits)
 
 <a id="rule-19"></a>
 

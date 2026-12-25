@@ -179,8 +179,9 @@ def _classify_severity(
     alu_between: int,
     has_explicit_wait: bool,
     barrier_between: bool,
+    already_drained: bool = False,
 ) -> StallSeverity:
-    if barrier_between:
+    if barrier_between or already_drained:
         return "none"
     if alu_between == 0:
         return "high" if has_explicit_wait else "medium"
@@ -190,13 +191,13 @@ def _classify_severity(
 
 
 def _merge_entry(a: _InFlightState, b: _InFlightState) -> _InFlightState:
+    # Must-wait join semantics: a producer is guaranteed drained at a merge point
+    # only when every incoming path has already waited on it.
     wait_off: Optional[int]
     if a.wait_offset is not None and b.wait_offset is not None:
         wait_off = min(a.wait_offset, b.wait_offset)
-    elif a.wait_offset is not None:
-        wait_off = a.wait_offset
     else:
-        wait_off = b.wait_offset
+        wait_off = None
 
     edges: Set[Tuple[int, int]] = set(a.crossed_back_edges)
     edges.update(b.crossed_back_edges)
@@ -268,16 +269,20 @@ def _is_independent_hiding_alu(inst: Instruction) -> bool:
 def _wait_drains_entry(sync: Optional[SyncInfo], entry: _InFlightState) -> bool:
     """Return True if ``sync`` drains the in-flight producer ``entry``.
 
-    When both the wait instruction (``sync.wait_slots``) and the producer
-    (``entry.producer_slot``) carry decoded scoreboard slot tags, draining is
-    restricted to matching slots. When either side lacks a decoded slot tag,
-    draining falls back conservatively to matching any wait.
+    When ``sync.wait_slots`` names specific scoreboard slots, only producers
+    tagged with one of those slots are drained; untagged producers (such as
+    ``mma`` or instructions without a decoded scoreboard slot) are not drained
+    by an unrelated slot-specific wait. An unmasked/generic wait carrying
+    ``wait_mask != 0`` without decoded ``wait_slots`` drains any in-flight
+    producer conservatively.
     """
     if sync is None:
         return False
     if sync.wait_mask == 0 and not sync.wait_slots:
         return False
-    if sync.wait_slots and entry.producer_slot is not None:
+    if sync.wait_slots:
+        if entry.producer_slot is None:
+            return False
         return entry.producer_slot in sync.wait_slots
     return True
 
@@ -342,7 +347,8 @@ def _transfer_block(
                 if prod_inst.sync is None or not prod_inst.sync.is_async_producer:
                     continue
                 entry = state[prod_off]
-                if entry.wait_offset is not None:
+                already_drained = entry.wait_offset is not None
+                if already_drained:
                     wait_off: Optional[int] = entry.wait_offset
                 elif _wait_drains_entry(sync, entry):
                     wait_off = inst.offset
@@ -368,6 +374,7 @@ def _transfer_block(
                     alu_between=entry.alu_between,
                     has_explicit_wait=explicit_wait,
                     barrier_between=entry.barrier_between,
+                    already_drained=already_drained,
                 )
                 deps.append(
                     AsyncDependency(
@@ -393,7 +400,7 @@ def _transfer_block(
             pending_cnt = 0
             domains: Set[str] = set()
             for entry in state.values():
-                if not entry.barrier_between:
+                if not entry.barrier_between and entry.wait_offset is None:
                     pending_cnt += 1
                     if entry.domain:
                         domains.add(entry.domain)
