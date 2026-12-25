@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "docs/isa.md"
+      - "scripts/gen_isa_docs.py"
+      - "src/agx_disasm/__init__.py"
       - "src/agx_disasm/isasite.py"
       - "src/agx_disasm/site_assets/**"
       - ".github/workflows/pages.yml"

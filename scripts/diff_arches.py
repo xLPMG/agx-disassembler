@@ -150,7 +150,7 @@ def _collect_jobs(args: argparse.Namespace) -> List[ProbeJob]:
                     entry=entry,
                     msl=args.msl,
                     source=source,
-                    key=cache_key(source, entry, args.msl),
+                    key=cache_key(source, entry, args.msl, include_env=False),
                 )
             )
 
@@ -164,7 +164,7 @@ def _collect_jobs(args: argparse.Namespace) -> List[ProbeJob]:
                 entry=args.entry,
                 msl=args.msl,
                 source=source,
-                key=cache_key(source, args.entry, args.msl),
+                key=cache_key(source, args.entry, args.msl, include_env=False),
             )
         )
     return jobs
@@ -219,7 +219,7 @@ def _compile_remote(
     results: Dict[str, object] = {}
     pending: Dict[str, ProbeJob] = {}
     for job in jobs:
-        archive_path = host_cache / job.key / f"{job.name}.metal.archive"
+        archive_path = host_cache / job.key / "kernel.archive"
         if archive_path.is_file():
             results[job.label] = archive_path
         else:
@@ -274,14 +274,14 @@ def _compile_remote(
                 elif base.endswith(".err"):
                     errors[base[: -len(".err")]] = data.decode("utf-8", errors="replace").strip()
 
-        # Several probes may share one key (identical source/entry/msl); store each under its own name.
         for job in jobs:
             if job.label in results:
                 continue
-            archive_path = host_cache / job.key / f"{job.name}.metal.archive"
+            archive_path = host_cache / job.key / "kernel.archive"
             if job.key in received:
                 archive_path.parent.mkdir(parents=True, exist_ok=True)
-                archive_path.write_bytes(received[job.key])
+                if not archive_path.is_file():
+                    archive_path.write_bytes(received[job.key])
                 results[job.label] = archive_path
             else:
                 detail = errors.get(job.key, "") or "no archive returned"
@@ -298,7 +298,8 @@ def _collect_dir(directory: Path, pattern: str) -> Dict[str, object]:
         raise SystemExit(f"Archive directory does not exist: {str(directory)!r}")
     out: Dict[str, object] = {}
     for path in sorted(directory.glob(pattern)):
-        out[path.name] = path
+        if path.is_file():
+            out[path.name] = path
     return out
 
 
@@ -315,14 +316,17 @@ def _analyze_binary(binary: KernelBinary, isa: Optional[IsaProfile]) -> SideResu
         profile = isa if isa is not None else get_isa(binary.arch)
     except ValueError as exc:
         return SideResult(None, None, {}, 0, f"{exc}; pass --decode-as ARCH for bring-up")
-    result = decode(binary, isa=profile)
-    flat: Dict[str, object] = {}
-    _flatten("md", metadata_to_dict(extract_metadata(binary)), flat)
-    preamble_unknown = 0
-    preamble = decode_preamble(binary, isa=profile)
-    if preamble is not None:
-        _flatten("pre", preamble_to_dict(preamble), flat)
-        preamble_unknown = preamble.decode_result.unknown_bytes
+    try:
+        result = decode(binary, isa=profile)
+        flat: Dict[str, object] = {}
+        _flatten("md", metadata_to_dict(extract_metadata(binary)), flat)
+        preamble_unknown = 0
+        preamble = decode_preamble(binary, isa=profile)
+        if preamble is not None:
+            _flatten("pre", preamble_to_dict(preamble), flat)
+            preamble_unknown = preamble.decode_result.unknown_bytes
+    except ValueError as exc:
+        return SideResult(binary, None, {}, 0, str(exc))
     return SideResult(binary, result, flat, preamble_unknown)
 
 
@@ -334,12 +338,66 @@ def _analyze(item: object, isa: Optional[IsaProfile]) -> List[Tuple[str, SideRes
     except ValueError as exc:
         return [("", SideResult(None, None, {}, 0, str(exc)))]
     out: List[Tuple[str, SideResult]] = []
+    seen_keys: Dict[str, int] = {}
     for kernel in kernels:
-        suffix = ""
-        if len(kernels) > 1:
-            suffix = f":{kernel.name or kernel.kernel_index}"
-        out.append((suffix, _analyze_binary(kernel, isa)))
+        raw_key = kernel.name if kernel.name else f"#{kernel.kernel_index}"
+        if raw_key in seen_keys:
+            seen_keys[raw_key] += 1
+            key = f"{raw_key}#{seen_keys[raw_key]}"
+        else:
+            seen_keys[raw_key] = 1
+            key = raw_key
+        out.append((key, _analyze_binary(kernel, isa)))
     return out
+
+
+def _pair_sides(
+    analyzed_a: List[Tuple[str, SideResult]],
+    analyzed_b: List[Tuple[str, SideResult]],
+) -> List[Tuple[str, SideResult, SideResult]]:
+    """Pair analyzed kernels across side A and side B by kernel name."""
+    if len(analyzed_a) == 1 and len(analyzed_b) == 1:
+        key_a, side_a = analyzed_a[0]
+        key_b, side_b = analyzed_b[0]
+        if key_a == key_b or not key_a or not key_b:
+            return [("", side_a, side_b)]
+        if side_a.binary is None or side_b.binary is None:
+            return [("", side_a, side_b)]
+        # Both sides hold a single named kernel with distinct names: compare by name.
+        return [
+            (f":{key_a}", side_a, SideResult(None, None, {}, 0, "kernel missing on side B")),
+            (f":{key_b}", SideResult(None, None, {}, 0, "kernel missing on side A"), side_b),
+        ]
+
+    # Archive-level failure on one side: pair once so errors are not multiplied per kernel.
+    if len(analyzed_a) == 1 and analyzed_a[0][0] == "" and analyzed_a[0][1].binary is None:
+        return [
+            (f":{key_b}" if key_b else "", analyzed_a[0][1], side_b)
+            for key_b, side_b in analyzed_b
+        ]
+    if len(analyzed_b) == 1 and analyzed_b[0][0] == "" and analyzed_b[0][1].binary is None:
+        return [
+            (f":{key_a}" if key_a else "", side_a, analyzed_b[0][1])
+            for key_a, side_a in analyzed_a
+        ]
+
+    map_a: Dict[str, SideResult] = {key: side for key, side in analyzed_a}
+    map_b: Dict[str, SideResult] = {key: side for key, side in analyzed_b}
+    ordered_keys: List[str] = []
+    for key, _ in analyzed_a:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+    for key, _ in analyzed_b:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+
+    paired: List[Tuple[str, SideResult, SideResult]] = []
+    for key in ordered_keys:
+        side_a = map_a[key] if key in map_a else SideResult(None, None, {}, 0, "kernel missing on side A")
+        side_b = map_b[key] if key in map_b else SideResult(None, None, {}, 0, "kernel missing on side B")
+        suffix = f":{key}" if key else ""
+        paired.append((suffix, side_a, side_b))
+    return paired
 
 
 def _main_bytes(side: SideResult) -> bytes:
@@ -445,6 +503,10 @@ def main() -> int:
         items_a = _collect_dir(Path(args.dirs[0]), args.glob)
         items_b = _collect_dir(Path(args.dirs[1]), args.glob)
         labels = sorted(set(items_a) | set(items_b))
+        if not labels:
+            raise SystemExit(
+                f"No archives matching {args.glob!r} in {name_a!r} or {name_b!r}"
+            )
         for label in labels:
             if label not in items_a:
                 items_a[label] = f"missing in {name_a}"
@@ -485,15 +547,7 @@ def main() -> int:
     for label in labels:
         analyzed_a = _analyze(items_a[label], isa)
         analyzed_b = _analyze(items_b[label], isa)
-        count = max(len(analyzed_a), len(analyzed_b))
-        for idx in range(count):
-            suffix = ""
-            side_a = SideResult(None, None, {}, 0, "kernel missing on side A")
-            side_b = SideResult(None, None, {}, 0, "kernel missing on side B")
-            if idx < len(analyzed_a):
-                suffix, side_a = analyzed_a[idx]
-            if idx < len(analyzed_b):
-                suffix, side_b = analyzed_b[idx]
+        for suffix, side_a, side_b in _pair_sides(analyzed_a, analyzed_b):
             pairs += 1
             totals_a.add(side_a)
             totals_b.add(side_b)
@@ -522,7 +576,7 @@ def main() -> int:
             if side_b.result is not None and side_b.binary is not None:
                 bad += len(side_b.result.invalid_branch_targets)
                 arch_b = side_b.binary.arch
-            clean = same and bad == 0
+            clean = same and bad == 0 and side_a.preamble_unknown == 0 and side_b.preamble_unknown == 0
             if side_a.result is not None and side_a.result.unknown_bytes > 0:
                 clean = False
             if side_b.result is not None and side_b.result.unknown_bytes > 0:
@@ -538,6 +592,8 @@ def main() -> int:
             for tag, side in (("A", side_a), ("B", side_b)):
                 if side.error:
                     print(f"    {tag} error: {side.error.splitlines()[0][:160]}")
+                if side.preamble_unknown > 0:
+                    print(f"    {tag} preamble_unknown: {side.preamble_unknown} bytes")
             if args.show_diff and ok and not same:
                 diff_lines = list(
                     difflib.unified_diff(_listing(side_a), _listing(side_b), "A", "B", n=1, lineterm="")

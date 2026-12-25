@@ -32,10 +32,11 @@ for extra in (REPO_ROOT / "src", REPO_ROOT):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
-from agx_disasm.macho import MACHO_MAGIC_64, find_metal_lipo, parse_metallib_info
+from agx_disasm.macho import MACHO_MAGIC_64, MetallibInfo, find_metal_lipo, parse_metallib_info
 
 PROBES_DIR = REPO_ROOT / "probes"
 _MPP_MARKER = "MetalPerformancePrimitives"
+_MTLB_TYPE_COMPUTE = 2
 
 
 @dataclass(frozen=True)
@@ -166,8 +167,38 @@ def _read_macho_cpu(path: Path) -> Tuple[Optional[int], Optional[int]]:
     return (None, None)
 
 
+def _select_compute_entries(info: MetallibInfo) -> Tuple[str, ...]:
+    """Return compute-kernel function names from parsed ``MTLB`` metadata.
+
+    Functions whose ``TYPE`` TLV byte is recorded as a non-compute stage
+    (e.g., vertex = 0, fragment = 1) are excluded; functions with ``TYPE == 2``
+    or no recorded type byte are retained.
+    """
+    selected: List[str] = []
+    for fn_name in info.function_names:
+        if fn_name in info.function_types and info.function_types[fn_name] != _MTLB_TYPE_COMPUTE:
+            continue
+        selected.append(fn_name)
+    return tuple(selected)
+
+
+def _unique_out_name(base_stem: str, used: set[str]) -> str:
+    candidate = f"{base_stem}.archive"
+    if candidate not in used:
+        used.add(candidate)
+        return candidate
+    suffix = 2
+    while True:
+        candidate = f"{base_stem}_{suffix}.archive"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        suffix += 1
+
+
 def _collect_jobs(args: argparse.Namespace) -> Tuple[List[CrossJob], int]:
     jobs: List[CrossJob] = []
+    used_out_names: set[str] = set()
     skipped_mpp = 0
     families: List[str] = []
     if args.all_families:
@@ -195,18 +226,24 @@ def _collect_jobs(args: argparse.Namespace) -> Tuple[List[CrossJob], int]:
             if args.skip_mpp and _MPP_MARKER in source:
                 skipped_mpp += 1
                 continue
+            out_name = _unique_out_name(_safe_name(f"{short}__{name}"), used_out_names)
             jobs.append(
                 CrossJob(
                     label=f"{short}.{name}",
-                    out_name=f"{_safe_name(f'{short}__{name}')}.archive",
+                    out_name=out_name,
                     entry=entry,
                     msl=args.msl,
                     source=source,
                 )
             )
 
-    for file_arg in args.files:
-        path = Path(file_arg)
+    file_paths = [Path(file_arg) for file_arg in args.files]
+    stem_counts: Dict[str, int] = {}
+    for path in file_paths:
+        safe_stem = _safe_name(path.stem)
+        stem_counts[safe_stem] = stem_counts[safe_stem] + 1 if safe_stem in stem_counts else 1
+
+    for path in file_paths:
         if not path.is_file():
             raise SystemExit(f"Input .metal file does not exist: {str(path)!r}")
         source = path.read_text(encoding="utf-8")
@@ -214,10 +251,17 @@ def _collect_jobs(args: argparse.Namespace) -> Tuple[List[CrossJob], int]:
             skipped_mpp += 1
             continue
         entry = "*" if args.all_entries else args.entry
+        safe_stem = _safe_name(path.stem)
+        if stem_counts[safe_stem] > 1 or f"{safe_stem}.archive" in used_out_names:
+            parent_name = _safe_name(path.parent.name) if path.parent.name else ""
+            base_stem = f"{parent_name}__{safe_stem}" if parent_name else safe_stem
+        else:
+            base_stem = safe_stem
+        out_name = _unique_out_name(base_stem, used_out_names)
         jobs.append(
             CrossJob(
                 label=str(path),
-                out_name=f"{_safe_name(path.stem)}.archive",
+                out_name=out_name,
                 entry=entry,
                 msl=args.msl,
                 source=source,
@@ -308,9 +352,13 @@ def compile_job(
                 info = parse_metallib_info(mlib_path.read_bytes())
             except ValueError as exc:
                 return CrossResult(job=job, out_path=None, error=f"metallib parse failed: {exc}")
-            if not info.function_names:
-                return CrossResult(job=job, out_path=None, error="no functions in compiled metallib")
-            entries = info.function_names
+            entries = _select_compute_entries(info)
+            if not entries:
+                return CrossResult(
+                    job=job,
+                    out_path=None,
+                    error="no compute functions in compiled metallib",
+                )
         else:
             entries = (job.entry,)
 

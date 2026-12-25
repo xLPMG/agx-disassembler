@@ -26,7 +26,7 @@ CORPUS_PATH = REPO_ROOT / "docs" / "data" / "isa_probes.json"
 DOC_PATH = REPO_ROOT / "docs" / "isa.md"
 
 
-def collect_kernels(msl: str) -> List[ProbeKernel]:
+def collect_kernels(msl: str, no_cache: bool = False) -> List[ProbeKernel]:
     """Compile every ``probes.*`` family and return their ``_agc.main`` byte slices."""
     from compile_cache import compile_msl
     import probes
@@ -40,7 +40,7 @@ def collect_kernels(msl: str) -> List[ProbeKernel]:
             continue
         for name in sorted(module.PROBES):
             entry, source = module.PROBES[name]
-            binary = compile_msl(source, entry=entry, msl=msl, name=name)
+            binary = compile_msl(source, entry=entry, msl=msl, name=name, no_cache=no_cache)
             kernels.append(
                 ProbeKernel(
                     family=family,
@@ -72,6 +72,11 @@ def main() -> int:
         help="Write the static HTML reference to DIR instead of docs/isa.md.",
     )
     parser.add_argument("--msl", default="4.0", help="MSL language version for --collect (default: 4.0).")
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass .cache/ and recompile every probe during --collect.",
+    )
     args = parser.parse_args()
 
     existing = ()
@@ -79,7 +84,7 @@ def main() -> int:
         existing = load_probe_corpus(CORPUS_PATH.read_text(encoding="utf-8"))
 
     if args.collect:
-        collected = collect_kernels(args.msl)
+        collected = collect_kernels(args.msl, no_cache=args.no_cache)
         arches = set()
         for kernel in collected:
             arches.add(kernel.arch)
