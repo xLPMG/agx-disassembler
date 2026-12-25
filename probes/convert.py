@@ -148,4 +148,31 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "conv_cross_width": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* f32 [[buffer(0)]],
+                  device const half* f16 [[buffer(1)]],
+                  device const int* i32 [[buffer(2)]],
+                  device const uint* u32 [[buffer(3)]],
+                  device const short* i16 [[buffer(4)]],
+                  device const ushort* u16 [[buffer(5)]],
+                  device float* of32 [[buffer(6)]],
+                  device half* of16 [[buffer(7)]],
+                  device int* oi32 [[buffer(8)]],
+                  device uint* ou32 [[buffer(9)]],
+                  device short* oi16 [[buffer(10)]],
+                  device ushort* ou16 [[buffer(11)]],
+                  uint tid [[thread_position_in_grid]]) {
+    of32[tid + 0u] = float(i16[tid]);
+    of32[tid + 1u] = float(u16[tid]);
+    of16[tid + 0u] = half(i32[tid]);
+    of16[tid + 1u] = half(u32[tid]);
+    oi32[tid + 0u] = int(f16[tid]);
+    ou32[tid + 0u] = uint(f16[tid]);
+    oi16[tid + 0u] = short(f32[tid]);
+    ou16[tid + 0u] = ushort(f32[tid]);
+}
+""",
+    ),
 }

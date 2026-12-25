@@ -808,4 +808,40 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "fimm_s1s2_modifiers": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device const float* b [[buffer(1)]],
+                  constant float& uf [[buffer(2)]],
+                  device float* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float x = in[tid];
+    float y = b[tid];
+    out[tid + 0u] = fma(x, 2.0f, 1.0f);
+    out[tid + 1u] = fma(x, -2.0f, -1.0f);
+    out[tid + 2u] = fma(x, 1.0625f, 1.0625f);
+    out[tid + 3u] = fma(x, uf, -y);
+    out[tid + 4u] = abs(x) + (-abs(y));
+    out[tid + 5u] = saturate(x + y);
+}
+""",
+    ),
+    "mem_const_off": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]],
+                  uint lid [[thread_index_in_threadgroup]]) {
+    threadgroup float s[128];
+    s[lid] = in[tid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device const float* p = in + tid;
+    float a = p[0] + p[1] + p[2] + p[4] + p[16] + p[64] + p[128];
+    float b = s[lid] + s[lid + 1] + s[lid + 4] + s[lid + 16] + s[lid + 64];
+    out[tid] = a + b;
+}
+""",
+    ),
 }

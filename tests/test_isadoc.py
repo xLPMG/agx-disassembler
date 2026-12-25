@@ -4,6 +4,9 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
+from agx_disasm.cfg import build_cfg
+from agx_disasm.dataflow import analyze_dataflow
+from agx_disasm.decoder import decode
 from agx_disasm.isa import G15S_ISA, DecodedOperands, Immediate, IsaProfile, OpcodeSpec, get_isa
 from agx_disasm.isadoc import (
     FieldRange,
@@ -15,6 +18,7 @@ from agx_disasm.isadoc import (
     render_isa_markdown,
     split_provenance,
 )
+from agx_disasm.macho import KernelBinary
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -169,6 +173,47 @@ class IsaDocTests(unittest.TestCase):
         expected = render_isa_markdown(corpus)
         current = (REPO_ROOT / "docs" / "isa.md").read_text(encoding="utf-8")
         self.assertEqual(current, expected, "docs/isa.md is stale; run ./scripts/gen_isa_docs.py")
+
+    def test_corpus_kernels_have_zero_unknowns_and_no_decoder_entry_live_in(self) -> None:
+        corpus = load_probe_corpus((REPO_ROOT / "docs" / "data" / "isa_probes.json").read_text(encoding="utf-8"))
+        # Path-insensitive CFG analysis sees one infeasible path in mov_imm32_b18_lo where
+        # both branches of a structured if/else (each of which writes r0l) are skipped.
+        known_cfg_infeasible = {"probes.high_regs:mov_imm32_b18_lo": (0,)}
+        for kernel in corpus:
+            kb = KernelBinary(
+                name=kernel.entry,
+                arch=kernel.arch,
+                text=kernel.main,
+                main_offset=0,
+                symbols={"_agc.main": 0},
+                sha256=kernel.sha256,
+                source_path=kernel.label,
+            )
+            res = decode(kb)
+            self.assertEqual(res.unknown_bytes, 0, f"{kernel.label} has unknown bytes")
+            cfg = build_cfg(res)
+            df = analyze_dataflow(cfg)
+            expected_li = known_cfg_infeasible[kernel.label] if kernel.label in known_cfg_infeasible else ()
+            self.assertEqual(
+                df.blocks[cfg.entry].live_in,
+                expected_li,
+                f"Unexpected entry live_in in {kernel.label}",
+            )
+            if not any(insn.mnemonic == "local_store" for insn in res.instructions):
+                written_spill: set[int] = set()
+                for insn in res.instructions:
+                    for reg in insn.reads:
+                        if reg.file == "s":
+                            for slot in reg.half_slots():
+                                self.assertIn(
+                                    slot,
+                                    written_spill,
+                                    f"Spill read {reg.format()} before write in {kernel.label} @ {insn.offset:#x}",
+                                )
+                    for reg in insn.writes:
+                        if reg.file == "s":
+                            for slot in reg.half_slots():
+                                written_spill.add(slot)
 
 
 if __name__ == "__main__":

@@ -309,4 +309,20 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "icmp_half_regs": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const ushort2* a [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort2 v = a[tid];
+    uint r = 0u;
+    if (v.x == 5u) r += 1u;
+    if (v.y == 5u) r += 2u;
+    if (v.x < v.y) r += 4u;
+    if (v.y < v.x) r += 8u;
+    out[tid] = r;
+}
+""",
+    ),
 }

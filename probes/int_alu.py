@@ -623,4 +623,114 @@ kernel void probe(constant Params& p [[buffer(0)]],
 }
 """,
     ),
+    "bitop_even_imm": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* a [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a[tid];
+    out[tid + 0u] = x & 0x02u;
+    out[tid + 1u] = x & 0x04u;
+    out[tid + 2u] = x & 0x1cu;
+    out[tid + 3u] = x | 0x80u;
+    out[tid + 4u] = x ^ 0xfeu;
+}
+""",
+    ),
+    "iadd_shl_variants": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* a [[buffer(0)]],
+                  device const uint* b [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a[tid];
+    uint y = b[tid];
+    out[tid + 0u] = x + (y << 1);
+    out[tid + 1u] = x + (y << 2);
+    out[tid + 2u] = x + (y << 3);
+    out[tid + 3u] = x + (y << 4);
+}
+""",
+    ),
+    "iadd_mixed_sext": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const short* s [[buffer(0)]],
+                  device const ushort* u [[buffer(1)]],
+                  device const int* b [[buffer(2)]],
+                  device int* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid + 0u] = int(s[tid]) + b[tid];
+    out[tid + 1u] = int(u[tid]) + b[tid];
+    out[tid + 2u] = int(s[tid]) + 5;
+    out[tid + 3u] = int(u[tid]) + 5;
+    out[tid + 4u] = int(s[tid]);
+    out[tid + 5u] = int(u[tid]);
+}
+""",
+    ),
+    "iadd_u64_variants": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const ulong* a [[buffer(0)]],
+                  device const ulong* b [[buffer(1)]],
+                  constant ulong& k [[buffer(2)]],
+                  device ulong* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid + 0u] = a[tid] + b[tid];
+    out[tid + 1u] = a[tid] - b[tid];
+    out[tid + 2u] = a[tid] + k;
+    out[tid + 3u] = a[tid] + ulong(tid);
+    out[tid + 4u] = a[tid] + ulong(int(tid));
+    out[tid + 5u] = a[tid] + 13ul;
+}
+""",
+    ),
+    "imad_imm_and_mulhi": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* a [[buffer(0)]],
+                  device const uint* b [[buffer(1)]],
+                  constant uint& u0 [[buffer(2)]],
+                  constant uint& u1 [[buffer(3)]],
+                  device uint* out [[buffer(4)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a[tid];
+    uint y = b[tid];
+    out[tid + 0u] = x * 3u;
+    out[tid + 1u] = x * 17u + y;
+    out[tid + 2u] = x * 96u + y;
+    out[tid + 3u] = x * 127u + y;
+    out[tid + 4u] = x * 254u + y;
+    out[tid + 5u] = x * u0 + y;
+    out[tid + 6u] = x * y + u0;
+    out[tid + 7u] = x * u0 + u1;
+    out[tid + 8u] = x * 19u + u0;
+    out[tid + 9u] = uint(mulhi(int(x), int(y)));
+    out[tid + 10u] = mulhi(x, y);
+}
+""",
+    ),
+    "bitop_unary_all": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* a [[buffer(0)]],
+                  device const ushort* b [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a[tid];
+    ushort y = b[tid];
+    out[tid + 0u] = clz(x);
+    out[tid + 1u] = ctz(x);
+    out[tid + 2u] = popcount(x);
+    out[tid + 3u] = reverse_bits(x);
+    out[tid + 4u] = clz(y);
+    out[tid + 5u] = ctz(y);
+    out[tid + 6u] = popcount(y);
+    out[tid + 7u] = reverse_bits(y);
+}
+""",
+    ),
 }

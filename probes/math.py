@@ -59,4 +59,17 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "sfu_f16_hi": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half2* in [[buffer(0)]],
+                  device half2* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half2 v = in[tid];
+    out[tid + 0u] = half2(half(1.0h) / v.x, half(1.0h) / v.y);
+    out[tid + 1u] = half2(rsqrt(v.x), rsqrt(v.y));
+    out[tid + 2u] = half2(rint(v.x), trunc(v.y));
+}
+""",
+    ),
 }

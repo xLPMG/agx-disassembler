@@ -269,9 +269,9 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(by_pair[(0x08, 0x0C)].wait_offset, 0x0C)
         self.assertEqual(by_pair[(0x00, 0x12)].producer_slot, 5)
         self.assertEqual(by_pair[(0x00, 0x12)].wait_offset, 0x12)
-        # Slot 6 is NOT drained by slot 5's wait at 0x12; it drains at 0x1c.
-        self.assertEqual(by_pair[(0x04, 0x12)].producer_slot, 6)
-        self.assertIsNone(by_pair[(0x04, 0x12)].wait_offset)
+        # 0x12 reads only r2h (from 0x00, slot 5), not r2l (from 0x04, slot 6).
+        self.assertNotIn((0x04, 0x12), by_pair)
+        self.assertEqual(by_pair[(0x04, 0x1C)].producer_slot, 6)
         self.assertEqual(by_pair[(0x04, 0x1C)].wait_offset, 0x1C)
 
     def test_loop_carried_async_dependency_and_formatting(self) -> None:
