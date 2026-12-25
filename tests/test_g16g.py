@@ -11,7 +11,7 @@ class G16gIsaTests(unittest.TestCase):
     def test_registered_profile_decodes_m4_probe_bytes(self) -> None:
         # Byte sequences from probes.mma coop_8 and probes.mpp_large mm128x64_sg4_f32 on M4 (applegpu_g16g).
         raw = bytes.fromhex(
-            "598725190002"  # fmul32 r5, r3, r12
+            "598725190002"  # fmul32 r5, r3, u12
             "0480152000000010"  # mov r64h, s0l (8B, byte 3 & 7 == 0, bit 18 = dst.half, bit 60 = +64 dst)
             "0e000000"  # stop
         )
@@ -27,7 +27,7 @@ class G16gIsaTests(unittest.TestCase):
         self.assertEqual(res.arch, "applegpu_g16g")
         self.assertEqual(res.unknown_bytes, 0)
         self.assertEqual([inst.mnemonic for inst in res.instructions], ["f32_alu", "mov", "stop"])
-        self.assertEqual(res.instructions[0].operands, "fmul32 r5, r3, r12")
+        self.assertEqual(res.instructions[0].operands, "fmul32 r5, r3, u12")
         self.assertEqual(res.instructions[1].operands, "r64h, s0l")
         self.assertEqual(res.instructions[1].sync.unverified_bits, 0)
 

@@ -101,22 +101,27 @@ def _ext_sync(
     )
 
 
-def _float_alu_sync(raw: bytes) -> SyncInfo:
-    """Decode empirically verified wait bits in high bits (``0xE0``) of 6B/8B float ALU instructions."""
-    if len(raw) in (6, 8):
-        last = raw[-1]
-        wait_bits = (last >> 5) & 0x07
-        if wait_bits in (0x01, 0x06):
-            return SyncInfo(
-                wait_mask=wait_bits,
-                wait_count=1,
-                raw_sync_bits=last & 0xE0,
-                unverified_bits=raw[2] & 0x20,
-            )
-    return SyncInfo(
-        raw_sync_bits=raw[2],
-        unverified_bits=raw[2] & 0x20,
-    )
+def _float_alu_sync(raw: bytes) -> Optional[SyncInfo]:
+    """Decode scoreboard-slot waits in high bits (``0xE0``) of float ALU instructions.
+
+    6-byte non-ffma and 8-byte float ALU instructions carry a 3-bit packed wait slot
+    (1-6) in bits 5-7 of the last byte (verified across slots 1-6 in ``probes.metadata``
+    ``gpr_mid``, ``probes.convert`` ``f32_to_bf16``, and ``probes.spills`` ``high_pressure_loop``).
+    6-byte ``ffma`` stores ``s2`` in byte 5 and carries no wait field.
+    """
+    is_ffma = (raw[2] & 0x03) == 2
+    if (len(raw) == 6 and not is_ffma) or len(raw) == 8:
+        wait = _packed_slot_wait_sync(raw[-1])
+        unverified = raw[2] & 0x20
+        if wait is not None:
+            return replace(wait, unverified_bits=wait.unverified_bits | unverified)
+        if unverified != 0:
+            return SyncInfo(raw_sync_bits=unverified, unverified_bits=unverified)
+        return None
+    unverified = raw[2] & 0x20
+    if unverified != 0:
+        return SyncInfo(raw_sync_bits=unverified, unverified_bits=unverified)
+    return None
 
 
 def _bitop_sync(raw: bytes) -> SyncInfo:
@@ -445,21 +450,6 @@ def _decode_mov_imm32_operands(data: bytes, offset: int) -> DecodedOperands:
     )
 
 
-def _decode_zext_u16_operands(data: bytes, offset: int) -> DecodedOperands:
-    raw = data[offset : offset + 4]
-    dst_low = extract_bits(raw, 4, 4)
-    dst_hi = extract_bits(raw, 22, 1)
-    reg = dst_low | (dst_hi << 4)
-    dst = reg_r(reg, width=32)
-    src = reg_r(reg, width=16, half="l")
-    return DecodedOperands(
-        text=f"{dst.format()}, {src.format()}",
-        reads=(src,),
-        writes=(dst,),
-        fields=(("dst", dst), ("src", src)),
-    )
-
-
 def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 4]
     is_32 = extract_bits(raw, 3, 1) != 0
@@ -604,6 +594,19 @@ def _float_alu_length(data: bytes, offset: int) -> Optional[int]:
     return 6 + 2 * ext
 
 
+def _decode_fimm8_parts(exp: int, mant: int, neg: bool) -> Tuple[int, float]:
+    """Decode an AGX E3M4 floating-point immediate from ``(exp, mant, neg)``."""
+    if exp == 0:
+        mag = mant / 64.0
+    else:
+        mag = (1.0 + mant / 16.0) * (2.0 ** (exp - 3))
+    fval = -mag if neg else mag
+    raw_code = (exp << 4) | mant
+    if neg:
+        raw_code |= 0x80
+    return (raw_code, fval)
+
+
 def _decode_fimm8(b1: int, b2: int, b4: int) -> Tuple[int, float]:
     """Decode AGX E3M4 float immediate with src0 negate bit.
 
@@ -614,16 +617,31 @@ def _decode_fimm8(b1: int, b2: int, b4: int) -> Tuple[int, float]:
     """
     exp = (b1 >> 4) & 0x07
     mant = (((b1 >> 1) & 0x07) << 1) | ((b4 >> 3) & 0x01)
-    if exp == 0:
-        mag = mant / 64.0
-    else:
-        mag = (1.0 + mant / 16.0) * (2.0 ** (exp - 3))
     neg = (b2 & 0x08) != 0
-    fval = -mag if neg else mag
-    raw_code = (exp << 4) | mant
-    if neg:
-        raw_code |= 0x80
-    return (raw_code, fval)
+    return _decode_fimm8_parts(exp, mant, neg)
+
+
+def _decode_float_reg_src(
+    raw_byte: int,
+    file: str,
+    is_f16_family: bool,
+    hi64: bool = False,
+) -> Register:
+    """Decode a float ALU register source byte for ``f16_alu`` or ``f32_alu``."""
+    if is_f16_family:
+        hreg = (raw_byte & 0x7F) + (128 if hi64 else 0)
+        return reg_from_half(file, hreg, width=16)  # type: ignore[arg-type]
+    w = 32 if (raw_byte & 0x01) != 0 else 16
+    hreg = (raw_byte & 0x7E) + (128 if hi64 else 0)
+    return reg_from_half(file, hreg, width=w)  # type: ignore[arg-type]
+
+
+def _format_float_mod(text: str, is_abs: bool = False, is_neg: bool = False) -> str:
+    if is_abs:
+        text = f"|{text}|"
+    if is_neg:
+        text = f"-{text}"
+    return text
 
 
 def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) -> DecodedOperands:
@@ -635,73 +653,189 @@ def _decode_float_alu_operands(data: bytes, offset: int, is_f16_family: bool) ->
     b1 = raw[1]
     b2 = raw[2]
     b3 = raw[3]
+    sub = b2 & 0x03
+    is_short_4b = (b2 & 0x04) == 0
+    is_ffma_6 = (not is_short_4b) and inst_len == 6 and sub == 2
+    is_ffma_8 = (not is_short_4b) and inst_len == 8 and sub == 2
+    is_bin_ext = (not is_short_4b) and sub in (0, 1)
 
     dst_hi = (b2 >> 6) & 1
+    dst_hi2 = (b2 >> 7) & 1
     if is_f16_family:
-        dst_hreg = ((b0 >> 3) & 0x1F) | (dst_hi << 5)
+        dst_hreg = ((b0 >> 3) & 0x1F) | (dst_hi << 5) | (dst_hi2 << 6)
         dst = reg_from_half("r", dst_hreg, width=16)
+        dst_is_32 = False
         ty = "16"
     else:
         dst_is_32 = (b0 & 0x08) != 0
-        dst_idx = ((b0 >> 4) & 0x0F) | (dst_hi << 4)
-        dst = reg_r(dst_idx, width=32) if dst_is_32 else reg_r(dst_idx, width=16, half="l")
+        dst_idx = ((b0 >> 4) & 0x0F) | (dst_hi << 4) | (dst_hi2 << 5)
+        if is_bin_ext and inst_len in (6, 8) and (raw[5] & 0x10) != 0:
+            dst_idx += 64
+        if dst_is_32:
+            dst = reg_r(dst_idx, width=32)
+        else:
+            dst_half: HalfPart = "h" if (inst_len >= 6 and (raw[4] & 0x04) != 0) else "l"
+            dst = reg_r(dst_idx, width=16, half=dst_half)
         ty = "32" if dst_is_32 else "16"
 
-    if (b2 & 0x04) == 0:
-        op_name = f"fmul{ty}" if (b2 & 0x0F) == 0x01 else f"fadd{ty}"
-    else:
-        sub = b2 & 0x03
-        if sub == 2:
-            op_name = f"ffma{ty}"
-        elif sub == 1:
+    if is_short_4b:
+        if sub == 1:
             op_name = f"fmul{ty}"
+        elif sub in (2, 3):
+            op_name = f"ffma{ty}"
         else:
             op_name = f"fadd{ty}"
+    elif sub == 2:
+        op_name = f"ffma{ty}"
+    elif sub == 1:
+        op_name = f"fmul{ty}"
+    else:
+        op_name = f"fadd{ty}"
+
+    if is_bin_ext and (not is_f16_family) and (not dst_is_32) and inst_len == 8 and (raw[6] & 0x40) != 0:
+        op_name = "f32_to_bf16"
+    elif is_bin_ext and inst_len == 8 and (raw[7] & 0x02) != 0:
+        op_name = f"{op_name}.sat"
 
     reads: List[Register] = []
     imms: List[Immediate] = []
     parts: List[str] = [dst.format()]
     fields: List[Tuple[str, Operand]] = [("dst", dst)]
 
-    is_ffma_8 = inst_len == 8 and (b2 & 0x03) == 2
-    src0_is_special = (not is_ffma_8) and inst_len >= 6 and (raw[4] & 0x80) != 0
-    if src0_is_special:
+    if is_short_4b:
+        s0 = _decode_float_reg_src(b1, "r", is_f16_family)
+        if sub == 3:
+            # 4-byte ffma (sub == 3): dst = dst * a + b; b3 carries s2 (even half index for 32-bit).
+            s2_w = 32 if (not is_f16_family and dst_is_32) else 16
+            s2_hreg = (b3 & 0x7F) if is_f16_family else (b3 & 0x7E)
+            s2 = reg_from_half("r", s2_hreg, width=s2_w)
+            reads.extend([dst, s0, s2])
+            parts.extend([dst.format(), s0.format(), s2.format()])
+            fields.extend([("a", dst), ("b", s0), ("c", s2)])
+        elif sub == 2:
+            # 4-byte ffma (sub == 2): dst = a * b + dst.
+            s1 = _decode_float_reg_src(b3, "r", is_f16_family)
+            reads.extend([s0, s1, dst])
+            parts.extend([s0.format(), s1.format(), dst.format()])
+            fields.extend([("a", s0), ("b", s1), ("c", dst)])
+        else:
+            s1 = _decode_float_reg_src(b3, "r", is_f16_family)
+            reads.extend([s0, s1])
+            parts.extend([s0.format(), s1.format()])
+            fields.extend([("a", s0), ("b", s1)])
+        return DecodedOperands(
+            text=f"{op_name} " + ", ".join(parts),
+            reads=tuple(reads),
+            writes=(dst,),
+            op=op_name,
+            sync=_float_alu_sync(raw),
+            fields=tuple(fields),
+        )
+
+    s0_abs = is_bin_ext and inst_len == 10 and (raw[8] & 0x01) != 0
+    s1_abs = is_bin_ext and inst_len == 10 and (raw[8] & 0x02) != 0
+
+    # Decode s0
+    if is_ffma_8:
+        s0_is_special = (raw[6] & 0x80) != 0
+    elif is_ffma_6:
+        s0_is_special = False
+    else:
+        s0_is_special = (raw[4] & 0x80) != 0
+
+    if s0_is_special:
         if (b1 & 0x80) != 0:
-            raw_code, fval = _decode_fimm8(b1, b2, raw[4])
-            imm = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
-            imms.append(imm)
-            parts.append(imm.format())
-            fields.append(("a", imm))
+            if is_ffma_8:
+                raw_code, fval = _decode_fimm8_parts((b1 >> 4) & 0x07, ((b1 >> 1) & 0x07) << 1, (b2 & 0x08) != 0)
+            else:
+                raw_code, fval = _decode_fimm8(b1, b2, raw[4])
+            imm0 = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
+            imms.append(imm0)
+            parts.append(imm0.format())
+            fields.append(("a", imm0))
             op_name = f"{op_name}.imm"
         else:
-            s0_hreg = b1 & 0x7E
-            s0_w = 32 if (b1 & 0x01) != 0 else 16
-            s0 = reg_from_half("u", s0_hreg, width=s0_w)
+            s0 = _decode_float_reg_src(b1, "u", is_f16_family)
             reads.append(s0)
-            parts.append(s0.format())
+            parts.append(_format_float_mod(s0.format(), is_abs=s0_abs))
             fields.append(("a", s0))
     else:
-        s0_hreg = b1 & 0x7E
-        s0_w = 32 if (b1 & 0x01) != 0 else 16
-        s0 = reg_from_half("r", s0_hreg, width=s0_w)
+        s0_hi64 = is_bin_ext and (not is_f16_family) and inst_len in (6, 8) and (raw[5] & 0x01) != 0
+        s0 = _decode_float_reg_src(b1, "r", is_f16_family, hi64=s0_hi64)
         reads.append(s0)
-        parts.append(s0.format())
+        parts.append(_format_float_mod(s0.format(), is_abs=s0_abs))
         fields.append(("a", s0))
 
-    s1_hreg = b3 & 0x7E
-    s1_w = 32 if (b3 & 0x01) != 0 else 16
-    s1 = reg_from_half("r", s1_hreg, width=s1_w)
-    reads.append(s1)
-    parts.append(s1.format())
-    fields.append(("b", s1))
+    # Decode s1
+    if is_ffma_6:
+        s1_is_special = (raw[4] & 0x20) != 0
+        s1_neg = False
+    elif is_ffma_8:
+        s1_is_special = (raw[7] & 0x02) != 0
+        s1_neg = (not s1_is_special) and (raw[7] & 0x08) != 0
+    else:
+        s1_is_special = (raw[5] & 0x02) != 0
+        s1_neg = (not s1_is_special) and (raw[5] & 0x08) != 0
 
-    if is_ffma_8:
-        s2_hreg = raw[5] & 0x7E
-        s2_w = 32 if (raw[6] & 0x02) != 0 else 16
+    if s1_is_special:
+        if (b3 & 0x80) != 0:
+            mant0 = ((raw[6] >> 4) & 0x01) if is_ffma_8 else 0
+            raw_code, fval = _decode_fimm8_parts(
+                (b3 >> 4) & 0x07,
+                (((b3 >> 1) & 0x07) << 1) | mant0,
+                (b2 & 0x10) != 0,
+            )
+            imm1 = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
+            imms.append(imm1)
+            parts.append(imm1.format())
+            fields.append(("b", imm1))
+        else:
+            s1 = _decode_float_reg_src(b3, "u", is_f16_family)
+            reads.append(s1)
+            parts.append(_format_float_mod(s1.format(), is_abs=s1_abs, is_neg=s1_neg))
+            fields.append(("b", s1))
+    else:
+        s1 = _decode_float_reg_src(b3, "r", is_f16_family)
+        reads.append(s1)
+        parts.append(_format_float_mod(s1.format(), is_abs=s1_abs, is_neg=s1_neg))
+        fields.append(("b", s1))
+
+    # Decode s2 for 6-byte and 8-byte ffma
+    if is_ffma_6:
+        s2_w = 32 if (not is_f16_family and dst_is_32) else 16
+        s2_hreg = (raw[5] & 0x7F) if is_f16_family else (raw[5] & 0x7E)
         s2 = reg_from_half("r", s2_hreg, width=s2_w)
         reads.append(s2)
         parts.append(s2.format())
         fields.append(("c", s2))
+    elif is_ffma_8:
+        s2_is_special = (raw[4] & 0x20) != 0
+        if s2_is_special:
+            if (raw[5] & 0x80) != 0:
+                raw_code, fval = _decode_fimm8_parts(
+                    (raw[5] >> 4) & 0x07,
+                    raw[5] & 0x0F,
+                    (raw[4] & 0x80) != 0,
+                )
+                imm2 = Immediate(value=raw_code, width=8, is_float=True, float_value=fval)
+                imms.append(imm2)
+                parts.append(imm2.format())
+                fields.append(("c", imm2))
+            else:
+                s2_w = 32 if (raw[6] & 0x02) != 0 else 16
+                s2_hreg = (raw[5] & 0x7F) if (is_f16_family or s2_w == 16) else (raw[5] & 0x7E)
+                s2 = reg_from_half("u", s2_hreg, width=s2_w)
+                reads.append(s2)
+                parts.append(s2.format())
+                fields.append(("c", s2))
+        else:
+            s2_w = 32 if (raw[6] & 0x02) != 0 else 16
+            s2_hreg = (raw[5] & 0x7F) if (is_f16_family or s2_w == 16) else (raw[5] & 0x7E)
+            s2_neg = (raw[4] & 0x10) != 0
+            s2 = reg_from_half("r", s2_hreg, width=s2_w)
+            reads.append(s2)
+            parts.append(_format_float_mod(s2.format(), is_neg=s2_neg))
+            fields.append(("c", s2))
 
     return DecodedOperands(
         text=f"{op_name} " + ", ".join(parts),
@@ -983,6 +1117,8 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 10]
     is_32 = (raw[0] & 0x08) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
+    if not is_32 and (raw[4] & 0x04) != 0:
+        dst = reg_r(dst.index, width=16, half="h")
     w = 32 if is_32 else 16
 
     lut = (
@@ -998,8 +1134,12 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
         0x3: "not",
     }
     op_name = lut_names[lut] if lut in lut_names else f"lut{lut:#x}"
-    is_imm = (raw[4] & 0x10) != 0
-    is_uniform = (raw[5] & 0x02) != 0
+    # Byte 5 bit 1 selects a special s1 operand: byte 3 bit 7 = 1 for an 8-bit immediate
+    # (with imm[0] in byte 4 bit 4, imm[1..6] in byte 3 bits 1..6, imm[7] in byte 2 bit 4)
+    # and byte 3 bit 7 = 0 for a uniform register.
+    is_special_s1 = (raw[5] & 0x02) != 0
+    is_imm = is_special_s1 and (raw[3] & 0x80) != 0
+    is_uniform = is_special_s1 and (raw[3] & 0x80) == 0
     is_spill_dst = (raw[4] & 0x20) != 0
     if is_spill_dst:
         # Bit 37 redirects dst to per-thread spill slot s(64 * bank + slot) across all LUTs.
@@ -1013,44 +1153,48 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
         # Bit 44 selects r64+ GPR dst when bit 37 is clear.
         dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
 
-    if lut == 0x0:
-        # Constant-zero LUT ignores both sources (verified by atomic_val_lane_x with live r0).
-        return DecodedOperands(
-            text=f"{op_name} {dst.format()}",
-            reads=(),
-            writes=(dst,),
-            op=op_name,
-            sync=_bitop_sync(raw),
-            fields=(("dst", dst),),
-        )
+    # Truth-table dependence: f(a, b) depends on a iff (lut >> 2) != (lut & 3),
+    # and on b iff ((lut >> 1) & 5) != (lut & 5).
+    uses_a = ((lut >> 2) & 0x3) != (lut & 0x3)
+    uses_b = ((lut >> 1) & 0x5) != (lut & 0x5)
 
-    s0_hreg = (raw[1] & 0x7E) + (128 if (raw[5] & 0x01) != 0 else 0)
-    s0 = reg_from_half("r", s0_hreg, width=w)
-    reads: List[Register] = [s0]
+    reads: List[Register] = []
     imms: List[Immediate] = []
-    fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0)]
-    if lut == 0x3:
-        text = f"not {dst.format()}, {s0.format()}"
-    elif is_imm:
-        imm_val = (raw[3] & 0x7F) | ((raw[2] & 0x10) << 3)
-        imm = Immediate(value=imm_val, width=8)
-        imms.append(imm)
-        fields.append(("b", imm))
-        text = f"{op_name} {dst.format()}, {s0.format()}, {imm.format()}"
-    elif is_uniform:
-        s1 = reg_from_half("u", raw[3] & 0x7E, width=w)
-        reads.append(s1)
-        fields.append(("b", s1))
-        text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
-    else:
-        s1_hreg = (raw[3] & 0x7E) + (128 if (raw[5] & 0x04) != 0 else 0)
-        s1 = reg_from_half("r", s1_hreg, width=w)
-        reads.append(s1)
-        fields.append(("b", s1))
-        text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
+    parts: List[str] = [dst.format()]
+    fields: List[Tuple[str, Operand]] = [("dst", dst)]
+
+    if uses_a:
+        s0_half = 1 if (not is_32 and (raw[4] & 0x08) != 0) else 0
+        s0_hreg = (raw[1] & 0x7E) + s0_half + (128 if (raw[5] & 0x01) != 0 else 0)
+        s0 = reg_from_half("r", s0_hreg, width=w)
+        reads.append(s0)
+        parts.append(s0.format())
+        fields.append(("a", s0))
+
+    if uses_b:
+        b_label = "b" if uses_a else "a"
+        if is_imm:
+            imm_val = ((raw[4] >> 4) & 0x01) | (raw[3] & 0x7E) | ((raw[2] & 0x10) << 3)
+            imm = Immediate(value=imm_val, width=8)
+            imms.append(imm)
+            parts.append(imm.format())
+            fields.append((b_label, imm))
+        elif is_uniform:
+            s1_half = 1 if (not is_32 and (raw[4] & 0x10) != 0) else 0
+            s1 = reg_from_half("u", (raw[3] & 0x7E) + s1_half, width=w)
+            reads.append(s1)
+            parts.append(s1.format())
+            fields.append((b_label, s1))
+        else:
+            s1_half = 1 if (not is_32 and (raw[4] & 0x10) != 0) else 0
+            s1_hreg = (raw[3] & 0x7E) + s1_half + (128 if (raw[5] & 0x04) != 0 else 0)
+            s1 = reg_from_half("r", s1_hreg, width=w)
+            reads.append(s1)
+            parts.append(s1.format())
+            fields.append((b_label, s1))
 
     return DecodedOperands(
-        text=text,
+        text=f"{op_name} " + ", ".join(parts),
         reads=tuple(reads),
         writes=(dst,),
         immediates=tuple(imms),
@@ -1215,6 +1359,10 @@ def _icmp_length(data: bytes, offset: int) -> Optional[int]:
     if (b2 & 0xE6) != 0x22:
         return None
     if (b2 & 0x01) != 0:
+        if offset + 5 > len(data):
+            return None
+        if (data[offset + 4] & 0x03) == 3:
+            return 14
         return 10
     return 6
 
@@ -1254,7 +1402,7 @@ def _decode_icmp_operands(data: bytes, offset: int) -> DecodedOperands:
     b3 = raw[3]
     cmp_byte = raw[4] if inst_len == 6 else raw[6]
     file_byte = raw[5] if inst_len == 6 else raw[7]
-    mode_flag = (inst_len == 10) and ((raw[4] & 0x04) != 0)
+    mode_flag = (inst_len >= 10) and ((raw[4] & 0x04) != 0)
 
     op_code = cmp_byte & 0x07
     s0_is_u = (cmp_byte & 0x80) != 0
@@ -1421,23 +1569,18 @@ def _decode_mma_operands(data: bytes, offset: int) -> DecodedOperands:
         dst = reg_from_half("r", extract_bits(raw, 24, 8), width=16, count=2)
         acc = (raw[10] & 0x80) != 0
 
-    src_a_hreg = extract_bits(raw, 40, 7)
-    src_b_hreg = extract_bits(raw, 49, 7) << 1
-    src_a = reg_from_half("r", src_a_hreg, width=in_w, count=2)
-    src_b = reg_from_half("r", src_b_hreg, width=in_w, count=2)
+    src_a_reg = ((raw[5] >> 1) & 0x3F) | ((raw[5] & 0x01) << 6)
+    src_b_reg = extract_bits(raw, 49, 7)
+    src_a = reg_from_half("r", src_a_reg * 2, width=in_w, count=2)
+    src_b = reg_from_half("r", src_b_reg * 2, width=in_w, count=2)
     reads: List[Register] = [src_a, src_b]
     fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", src_a), ("b", src_b)]
 
     if acc:
         if is_f32_out:
             b7 = raw[7]
-            src_c_reg = (
-                ((b7 & 0x02) >> 1)
-                | ((b7 & 0x01) << 1)
-                | ((b7 & 0x08) >> 1)
-                | ((b7 & 0x04) << 1)
-                | ((b7 & 0x20) >> 1)
-            )
+            # Adjacent bit pairs in byte 7 are swapped across all 8 bits (r0..r127+).
+            src_c_reg = ((b7 & 0xAA) >> 1) | ((b7 & 0x55) << 1)
             src_c = reg_r(src_c_reg, width=32, count=2)
         else:
             src_c = reg_from_half("r", raw[7], width=16, count=2)
@@ -1812,16 +1955,6 @@ G15S_OPCODES = (
         decode_operands=_decode_mov_imm8_operands,
     ),
     OpcodeSpec(
-        name="zext_u16",
-        mask=b"\x0f\xff\x9f\xff",
-        value=b"\x03\x00\x00\x01",
-        length=4,
-        kind="alu",
-        summary="Zero-extends an unsigned 16-bit low half-register in place to a 32-bit general-purpose register.",
-        provenance="probes.basic (sr_tgit_x, sr_sg_id, sr_lane_id, sr_tptg_x, sr_multi) + probes.int_alu (zext_loaded_u16) + probes.mma (coop_8)",
-        decode_operands=_decode_zext_u16_operands,
-    ),
-    OpcodeSpec(
         name="mov",
         mask=b"\x07\x00\x06",
         value=b"\x03\x00\x00",
@@ -1937,8 +2070,8 @@ G15S_OPCODES = (
         value=b"\x01",
         length=_float_alu_length,
         kind="alu",
-        summary="Computes floating-point addition, multiplication, or fused multiply-add (32-bit or mixed 16-bit operands, with optional 8-bit floating-point immediate or uniform source).",
-        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, f32_high_regs, conv_f16_f32, fimm_values) + probes.metadata (gpr_high)",
+        summary="Computes floating-point addition, multiplication, fused multiply-add, or precision conversion (32-bit, mixed 16-bit, or bfloat16, with float immediate, uniform, negate, abs, and saturate forms).",
+        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, fimm_values) + probes.convert (f32_to_f16, f16_to_f32, f32_to_bf16) + probes.math (f32_min_max_clamp, f32_sfu_ops) + probes.conditions (early_ret_eq, u32_reg_lt, i32_reg_eq) + probes.metadata (gpr_high, gpr_mid, buf_with_const_u32, buf_with_const_struct, preamble_const_load_2) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32_to_bf16); 6-byte non-ffma and 8-byte forms pack wait slots 1-6 in high bits of the last byte",
         decode_operands=_decode_f32_alu_operands,
     ),
     OpcodeSpec(
@@ -1947,8 +2080,8 @@ G15S_OPCODES = (
         value=b"\x00",
         length=_float_alu_length,
         kind="alu",
-        summary="Computes 16-bit half-precision floating-point addition, multiplication, or fused multiply-add (with optional 8-bit floating-point immediate or uniform source).",
-        provenance="probes.basic (f16_add_rr, f16_fma_rrr, f16_ops_diff, fimm_f16_values) + probes.int_alu + probes.mma",
+        summary="Computes 16-bit half-precision floating-point addition, multiplication, or fused multiply-add (with optional 8-bit floating-point immediate, uniform, negate, or abs source modifiers).",
+        provenance="probes.basic (f16_add_rr, f16_fma_rrr, f16_ops_diff, fimm_f16_values) + probes.int_alu (gpr_base_u16_idx, u16_idx_load_store) + probes.math (f16_math_ops); register source bytes encode 7-bit half-register indices (bit 0 = l/h)",
         decode_operands=_decode_f16_alu_operands,
     ),
     OpcodeSpec(
@@ -2047,8 +2180,8 @@ G15S_OPCODES = (
         value=b"\x03\x00\x06",
         length=10,
         kind="alu",
-        summary="Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands targeting a GPR (r0 through r95) or per-thread spill slot, with scoreboard-slot wait bits.",
-        provenance="probes.int_alu (and_u32, or_u32, xor_u32, not_u32, bitop_imm_vals) + probes.mma (tg_ld_st_barrier) + probes.high_regs (mov_zero_hi: bit 23 = r32+ dst; mov_gpr_hi, mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_store, mov_imm32_bank_arr64..arr2048: bit 40 adds +64 to s0, bit 42 adds +64 to GPR s1, and when bit 37 is clear bit 44 adds +64 to GPR dst across r64..r95; when bit 37 is set, dst is redirected to per-thread spill slot s(64 * bank + slot) across all LUTs (lut0x0, lut0xc, xor, and) with a 7-bit bank in bit 44 (bank[0]), bits 50-53 (bank[1..4]), and bits 67-68 (bank[5..6])) + probes.mpp_large (mm128x64_sg4_f16: 4b014f83302200000000 writes and result to s20 read back by mov r1, s20; lut0xc copies with bit 37 spill r64..r95 into s3..s24) + probes.atomics (constant-zero LUT omits source reads: in atomic_val_lane_x, 0b000600200000140000 zeroes s0 right after an unwaited device_load to r0; banks 0 through 64 verified in atomic_ret_hp100, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, and atomic_bank_arr256..arr4096); bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6, matching the 8-byte spill-load mov tail (probes.atomics mov_slot_chain_a2..a7)",
+        summary="Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, copy, and constant zero) on 16-bit or 32-bit operands targeting a GPR (r0 through r95) or per-thread spill slot, with scoreboard-slot wait bits.",
+        provenance="probes.int_alu (and_u32, or_u32, xor_u32, not_u32, bitop_imm_vals, int_u16_diff) + probes.mma (tg_ld_st_barrier, sg_mma_f16_f32_acc) + probes.simd_shuffle (simd_shuffles, simd_shuf_diff) + probes.metadata (tg_4096b: 16-bit dst.half in bit 34, s0.half in bit 35, s1.half in bit 36; byte 5 bit 1 + byte 3 bit 7 select 8-bit immediates with imm[0] in bit 36, imm[1..6] in bits 25-30, imm[7] in bit 20, including even immediates) + probes.high_regs (mov_zero_hi, mov_gpr_hi, mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_u16, mov_imm32_b19_store, mov_imm32_bank_arr64..arr2048: bit 40 adds +64 to s0, bit 42 adds +64 to GPR s1, bit 44 adds +64 to GPR dst when bit 37 is clear, and bit 37 redirects dst to spill slot s(64 * bank + slot) across all LUTs with a 7-bit bank in bits 44, 50-53, and 67-68) + probes.mpp_large (mm128x64_sg4_f16: lut0xc unary copies omit unused s1 reads) + probes.atomics (banks 0 through 64); bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6",
         decode_operands=_decode_bitop_operands,
     ),
     OpcodeSpec(
@@ -2160,7 +2293,7 @@ G15S_OPCODES = (
         length=12,
         kind="mma",
         summary="Issues an asynchronous simdgroup matrix multiply-accumulate (acc.f16, acc.f32) or multiply (mul.f32) across register tiles.",
-        provenance="probes.mma (sg_mma_f16_f32_acc, sg_mma_f16_f16_acc, sg_mma_f32_f32_acc, sg_mma_mul_no_acc, sg_mma_2tiles_diff_d, sg_mma_diff_ab, sg_mma_diff_c, mma_footprint, mma_f16_acc_diff_c)" + _EXT_SLOT_WAITS,
+        provenance="probes.mma (sg_mma_f16_f32_acc, sg_mma_f16_f16_acc, sg_mma_f32_f32_acc, sg_mma_mul_no_acc, sg_mma_2tiles_diff_d, sg_mma_diff_ab, sg_mma_diff_c, mma_footprint, mma_f16_acc_diff_c) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_f16, mm64x128_sg4_f32: src_a bit 40 adds +64 GPRs, and acc.f32 src_c byte 7 swaps all four adjacent bit pairs across r0..r127)" + _EXT_SLOT_WAITS,
         decode_operands=_decode_mma_operands,
     ),
     OpcodeSpec(

@@ -12,7 +12,7 @@ from agx_disasm.macho import KernelBinary
 GroupBy = Literal["all", "kind", "mnemonic", "subop"]
 
 _FP_ALU_MNEMONICS = frozenset({"f32_alu", "f16_alu", "sfu", "conv"})
-_MOV_SR_MNEMONICS = frozenset({"get_sr", "mov", "mov_imm8", "mov_imm32", "zext_u16"})
+_MOV_SR_MNEMONICS = frozenset({"get_sr", "mov", "mov_imm8", "mov_imm32"})
 
 
 def subop_label(inst: Instruction) -> str:
@@ -59,7 +59,7 @@ class MixSummary:
         mma: Decoded instructions with ``kind == "mma"``.
         fp_alu: Floating-point / SFU / conversion ALU instructions.
         int_alu: Integer, bitwise, shift, compare, and SIMD ALU instructions.
-        mov_sr: Move and special-register read instructions (``mov*``, ``get_sr``, ``zext_u16``).
+        mov_sr: Move and special-register read instructions (``mov*``, ``get_sr``).
         mem: Memory instructions (``kind == "mem"``).
         ctrl: Control-flow, sync, and termination instructions (``branch``, ``sync``, ``stop``).
         other: Remaining decoded non-unknown instructions (e.g. ``nop``).

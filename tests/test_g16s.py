@@ -11,8 +11,8 @@ class G16sIsaTests(unittest.TestCase):
     def test_registered_profile_decodes_m4_probe_bytes(self) -> None:
         # Byte sequences from probes.mma coop_8 compiled on an M4 Max (applegpu_g16s).
         raw = bytes.fromhex(
-            "598725190002"  # fmul32 r5, r3, r12
-            "8987251b0002"  # fmul32 r8, r3, r13
+            "598725190002"  # fmul32 r5, r3, u12
+            "8987251b0002"  # fmul32 r8, r3, u13
             "0e000000"  # stop
         )
         binary = KernelBinary(
@@ -27,8 +27,8 @@ class G16sIsaTests(unittest.TestCase):
         self.assertEqual(res.arch, "applegpu_g16s")
         self.assertEqual(res.unknown_bytes, 0)
         self.assertEqual([inst.mnemonic for inst in res.instructions], ["f32_alu", "f32_alu", "stop"])
-        self.assertEqual(res.instructions[0].operands, "fmul32 r5, r3, r12")
-        self.assertEqual(res.instructions[1].operands, "fmul32 r8, r3, r13")
+        self.assertEqual(res.instructions[0].operands, "fmul32 r5, r3, u12")
+        self.assertEqual(res.instructions[1].operands, "fmul32 r8, r3, u13")
 
     def test_inherited_rules_record_cross_generation_provenance(self) -> None:
         g16s = get_isa("applegpu_g16s")

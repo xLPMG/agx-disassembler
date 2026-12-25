@@ -48,11 +48,11 @@ class IsaDocTests(unittest.TestCase):
             load_probe_corpus('{"format": 99, "kernels": []}')
 
     def test_render_attributes_examples_and_unknown_spans_to_rules(self) -> None:
-        # fmul32 r5, r3, r12 (probes.mma coop_8), an undecodable span, then stop.
+        # fmul32 r5, r3, u12 (probes.mma coop_8), an undecodable span, then stop.
         markdown = render_isa_markdown([_kernel("598725190002" + "ffff" + "0e000000")])
         self.assertIn("| 1 | [`stop`](#rule-1) | stop | 4 | `ffffffff` / `0e000000` | 1 | 1 |  |", markdown)
         self.assertIn("598725190002", markdown)
-        self.assertIn("f32_alu fmul32 r5, r3, r12", markdown)
+        self.assertIn("f32_alu fmul32 r5, r3, u12", markdown)
         self.assertIn("# probes.synthetic:k", markdown)
         self.assertIn("| `applegpu_g15s` | `ffff` | 1 | 2 | `probes.synthetic:k` |", markdown)
         self.assertIn("- **Probe hits:** 1 instruction in 1 kernel", markdown)
