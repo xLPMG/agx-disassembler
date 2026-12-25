@@ -96,7 +96,7 @@ class ScoreboardTests(unittest.TestCase):
         # Both read-backs set bit 45, the wait on scoreboard slot 1.
         self.assertEqual(
             pairs,
-            [(0x00, 0x0E, ("r64l", "r64h"), True), (0x16, 0x24, ("r80l", "r80h"), True)],
+            [(0x00, 0x0E, ("s0l", "s0h"), True), (0x16, 0x24, ("s16l", "s16h"), True)],
         )
         for dep in sb.dependencies:
             self.assertEqual(dep.producer_slot, 1)

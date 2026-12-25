@@ -1,7 +1,7 @@
 """Dataflow, liveness, register-pressure, and loop-summary analyses for AGX CFGs."""
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 if TYPE_CHECKING:
     from agx_disasm.scoreboard import LoopStallSummary, ScoreboardResult
@@ -21,17 +21,19 @@ from agx_disasm.stats import count_instructions, subop_label
 
 @dataclass(frozen=True)
 class DefUseEdge:
-    """One reaching-definition edge between two instructions on a 16-bit GPR slot.
+    """One reaching-definition edge between two instructions on a 16-bit slot.
 
     Attributes:
         def_offset: Byte offset of the defining instruction.
         use_offset: Byte offset of the consuming instruction.
-        half_slot: 16-bit GPR half-register slot index (``reg * 2 + (1 if h else 0)``).
+        half_slot: 16-bit half-slot index (``index * 2 + (1 if h else 0)``).
+        file: Storage file (``"r"`` GPR or ``"s"`` per-thread spill/local slot).
     """
 
     def_offset: int
     use_offset: int
     half_slot: int
+    file: Literal["r", "s"] = "r"
 
     def __post_init__(self) -> None:
         if self.def_offset < 0:
@@ -40,6 +42,8 @@ class DefUseEdge:
             raise ValueError(f"DefUseEdge use_offset must be >= 0, got {self.use_offset}")
         if self.half_slot < 0:
             raise ValueError(f"DefUseEdge half_slot must be >= 0, got {self.half_slot}")
+        if self.file not in ("r", "s"):
+            raise ValueError(f"DefUseEdge file must be 'r' or 's', got {self.file!r}")
 
 
 @dataclass(frozen=True)
@@ -164,6 +168,18 @@ def _inst_gpr_slots(regs: Tuple[Register, ...]) -> Set[int]:
     return slots
 
 
+def _inst_tracked_slots(regs: Tuple[Register, ...]) -> Set[Tuple[Literal["r", "s"], int]]:
+    slots: Set[Tuple[Literal["r", "s"], int]] = set()
+    for reg in regs:
+        if reg.file == "r":
+            for slot in reg.half_slots():
+                slots.add(("r", slot))
+        elif reg.file == "s":
+            for slot in reg.half_slots():
+                slots.add(("s", slot))
+    return slots
+
+
 def _inst_uniform_indices(regs: Tuple[Register, ...]) -> Set[int]:
     indices: Set[int] = set()
     for reg in regs:
@@ -180,10 +196,10 @@ def _count_regs_from_slots(slots: Iterable[int]) -> int:
     return len(regs)
 
 
-def _format_slot(slot: int) -> str:
+def _format_slot(slot: int, file: str = "r") -> str:
     reg = slot >> 1
     suffix = "h" if (slot & 1) != 0 else "l"
-    return f"r{reg}{suffix}"
+    return f"{file}{reg}{suffix}"
 
 
 def _format_slots(slots: Tuple[int, ...]) -> str:
@@ -204,37 +220,43 @@ def _format_uniforms(indices: Tuple[int, ...]) -> str:
     return ", ".join(parts)
 
 
-def _clone_reach_map(reach: Dict[int, Set[int]]) -> Dict[int, Set[int]]:
-    cloned: Dict[int, Set[int]] = {}
-    for slot in reach:
-        cloned[slot] = set(reach[slot])
+_TrackedSlot = Tuple[Literal["r", "s"], int]
+
+
+def _clone_reach_map(reach: Dict[_TrackedSlot, Set[int]]) -> Dict[_TrackedSlot, Set[int]]:
+    cloned: Dict[_TrackedSlot, Set[int]] = {}
+    for key in reach:
+        cloned[key] = set(reach[key])
     return cloned
 
 
-def _merge_reach_maps(target: Dict[int, Set[int]], incoming: Dict[int, Set[int]]) -> bool:
+def _merge_reach_maps(
+    target: Dict[_TrackedSlot, Set[int]],
+    incoming: Dict[_TrackedSlot, Set[int]],
+) -> bool:
     changed = False
-    for slot in incoming:
-        defs = incoming[slot]
-        if slot in target:
-            before = len(target[slot])
-            target[slot].update(defs)
-            if len(target[slot]) != before:
+    for key in incoming:
+        defs = incoming[key]
+        if key in target:
+            before = len(target[key])
+            target[key].update(defs)
+            if len(target[key]) != before:
                 changed = True
         else:
-            target[slot] = set(defs)
+            target[key] = set(defs)
             changed = True
     return changed
 
 
 def _transfer_reaching_defs(
     block: BasicBlock,
-    reach_in: Dict[int, Set[int]],
-) -> Dict[int, Set[int]]:
+    reach_in: Dict[_TrackedSlot, Set[int]],
+) -> Dict[_TrackedSlot, Set[int]]:
     state = _clone_reach_map(reach_in)
     for inst in block.instructions:
-        write_slots = _inst_gpr_slots(inst.writes)
-        for slot in write_slots:
-            state[slot] = {inst.offset}
+        write_slots = _inst_tracked_slots(inst.writes)
+        for key in write_slots:
+            state[key] = {inst.offset}
     return state
 
 
@@ -242,8 +264,8 @@ def _compute_reaching_defs(
     cfg: CFG,
     sorted_starts: List[int],
 ) -> Tuple[DefUseEdge, ...]:
-    reach_in: Dict[int, Dict[int, Set[int]]] = {}
-    reach_out: Dict[int, Dict[int, Set[int]]] = {}
+    reach_in: Dict[int, Dict[_TrackedSlot, Set[int]]] = {}
+    reach_out: Dict[int, Dict[_TrackedSlot, Set[int]]] = {}
     for start in sorted_starts:
         reach_in[start] = {}
         reach_out[start] = {}
@@ -253,7 +275,7 @@ def _compute_reaching_defs(
         changed = False
         for start in sorted_starts:
             block = cfg.blocks[start]
-            new_in: Dict[int, Set[int]] = {}
+            new_in: Dict[_TrackedSlot, Set[int]] = {}
             for pred in block.predecessors:
                 if pred in reach_out:
                     _merge_reach_maps(new_in, reach_out[pred])
@@ -264,23 +286,26 @@ def _compute_reaching_defs(
             # Ensure reach_out shrinks/tracks exact state when predecessors exist
             reach_out[start] = new_out
 
-    edge_set: Set[Tuple[int, int, int]] = set()
+    edge_set: Set[Tuple[int, int, Literal["r", "s"], int]] = set()
     for start in sorted_starts:
         block = cfg.blocks[start]
         state = _clone_reach_map(reach_in[start])
         for inst in block.instructions:
-            read_slots = _inst_gpr_slots(inst.reads)
-            for slot in read_slots:
-                if slot in state:
-                    for def_off in state[slot]:
-                        edge_set.add((def_off, inst.offset, slot))
-            write_slots = _inst_gpr_slots(inst.writes)
-            for slot in write_slots:
-                state[slot] = {inst.offset}
+            read_slots = _inst_tracked_slots(inst.reads)
+            for key in read_slots:
+                if key in state:
+                    reg_file, slot = key
+                    for def_off in state[key]:
+                        edge_set.add((def_off, inst.offset, reg_file, slot))
+            write_slots = _inst_tracked_slots(inst.writes)
+            for key in write_slots:
+                state[key] = {inst.offset}
 
     edges: List[DefUseEdge] = []
-    for def_off, use_off, slot in sorted(edge_set):
-        edges.append(DefUseEdge(def_offset=def_off, use_offset=use_off, half_slot=slot))
+    for def_off, use_off, reg_file, slot in sorted(edge_set):
+        edges.append(
+            DefUseEdge(def_offset=def_off, use_offset=use_off, half_slot=slot, file=reg_file)
+        )
     return tuple(edges)
 
 
@@ -824,7 +849,7 @@ def to_json_dict(
                 "def_offset": edge.def_offset,
                 "use_offset": edge.use_offset,
                 "half_slot": edge.half_slot,
-                "reg": _format_slot(edge.half_slot),
+                "reg": _format_slot(edge.half_slot, edge.file),
             }
         )
 

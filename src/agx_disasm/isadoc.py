@@ -772,34 +772,42 @@ def _render_overview(
     )
     lines.append("| `u` | as `r`, with prefix `u` | uniform registers |")
     lines.append(
+        "| `s` | `sN` 32-bit, `sNl`/`sNh` 16-bit halves | "
+        "statically addressed per-thread spill/local slots (disjoint from GPRs) |"
+    )
+    lines.append(
         "| `sr` | symbolic name or `sr0xNN` | special registers, read by "
         f"{_rule_link(base, 'get_sr', in_table=True)}; no 16-bit halves |"
     )
     lines.append("")
     lines.append(
         "- The `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots "
-        "(`rNl` = slot 2N, `rNh` = slot 2N+1). Dataflow and liveness analyses track each half slot."
+        "(`rNl` = slot 2N, `rNh` = slot 2N+1). Liveness and register-pressure analyses track "
+        "each GPR half slot; reaching-definition chains track `r` and `s` half slots in "
+        "disjoint namespaces."
     )
     lines.append(
-        "- Kernel metadata reports the number of registers that a kernel allocates (`gpr_count` and "
-        "`uniform_reg_count`; see [Per-kernel metadata](#per-kernel-metadata)). Architectural "
-        "register-file sizes are *unverified*; each rule's field table shows which register "
-        "numbers its encoding can address."
+        "- Kernel metadata reports the hardware GPR allocation (`gpr_count`), uniform register "
+        "allocation (`uniform_reg_count`), and per-thread spill allocation (`spill_bytes`; see "
+        "[Per-kernel metadata](#per-kernel-metadata)). Architectural upper bounds are *unverified*; "
+        "each rule's field table shows which register or slot numbers its encoding can address."
     )
     lines.append(
-        f"- Observed compiler convention: {_rule_link(base, 'device_atomic')} returns the old "
-        "value in `r(N+64)`, which compilers zero before the atomic."
-    )
-    lines.append(
-        "- Kernels with spill space address registers above r127 in 64-register banks, where window "
-        "register `r(64 + n)` with bank `b` is hardware register `r(64 * (b + 1) + n)`: the "
-        f"8-byte GPR {_rule_link(base, 'mov')} encodes a 7-bit bank in bits 33-36, 42-43, and 48; "
-        f"the 10-byte {_rule_link(base, 'mov_imm32')} encodes a 6-bit bank in bits 19-20 and "
-        f"65-68; {_rule_link(base, 'device_atomic')} encodes a 10-bit return-register bank in bits "
-        f"30-39; and 32-bit {_rule_link(base, 'bitop')} `lut0x0` with bit 37 encodes a 7-bit bank "
-        "in bits 44, 50-53, and 67-68. The decoder keeps banked registers in r64..r127 window "
-        "numbering and prints `bank=b` when `b` is non-zero, because other writers of banked "
-        "registers carry no decoded bank."
+        "- Statically addressed per-thread spill/local slots (`s0`, `s1`, ...) occupy a storage "
+        "space disjoint from hardware GPRs (`r0..r95`, bounded by `gpr_count`), sized in 32-bit "
+        "words by `spill_bytes // 4`. In `probes.atomics:atomic_ret_hp92` (`gpr_count=96`, "
+        "`spill_bytes=32`), real GPRs `r64..r92` remain live across spills and "
+        f"{_rule_link(base, 'device_atomic')} return writes to `s0..s5`, while "
+        "`probes.atomics:atomic_bank_arr4096` (`gpr_count=23`, `spill_bytes=16400`) addresses "
+        "slots up to `s4097` using 64-word banks: "
+        f"{_rule_link(base, 'mov')} (rules 5 and 6) reads `s(64 * bank + slot)` asynchronously "
+        "into a GPR with a 7-bit bank in bits 33-36, 42-43, and 48; 4-byte "
+        f"{_rule_link(base, 'mov')} writes `s0..s63` when bit 25 is set; 10-byte "
+        f"{_rule_link(base, 'mov_imm32')} writes `s(64 * bank + slot)` with a 6-bit bank in "
+        f"bits 19-20 and 65-68; 10-byte {_rule_link(base, 'bitop')} writes `s(64 * bank + slot)` "
+        "when bit 37 is set with a 7-bit bank in bits 44, 50-53, and 67-68; and "
+        f"{_rule_link(base, 'device_atomic')} returns the previous value into "
+        "`s(64 * bank + slot)` with a 10-bit bank in bits 30-39 (zeroed beforehand by the compiler)."
     )
     lines.append("")
 

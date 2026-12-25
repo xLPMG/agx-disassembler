@@ -16,6 +16,7 @@ from agx_disasm.isa.base import (
     extract_bits,
     reg_from_half,
     reg_r,
+    reg_s,
     reg_sr,
     reg_u,
 )
@@ -193,8 +194,8 @@ def _get_sr_length(data: bytes, offset: int) -> Optional[int]:
     return inst_len
 
 
-# 8-byte get_sr tails only set the GPR mov compiler-hint bits (bits 37-40 and bit 60).
-_GET_SR_HINT_BITS = (0xF << 37) | (1 << 60)
+# 8-byte get_sr tails carry compiler-hint bits in bits 37-40; bit 60 selects r64+ dst.
+_GET_SR_HINT_BITS = 0xF << 37
 _GET_SR_SYNC_BITS = (0x7 << 29) | _GET_SR_HINT_BITS
 
 
@@ -217,6 +218,8 @@ def _decode_get_sr_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + inst_len]
     is_32 = extract_bits(raw, 3, 1) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True, allow_half_bit18=True)
+    if inst_len == 8 and (raw[7] & 0x10) != 0:
+        dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
     sr_idx = extract_bits(raw, 8, 8)
     sr_name = SR_NAMES[sr_idx] if sr_idx in SR_NAMES else f"sr{sr_idx:#x}"
     sr = reg_sr(sr_idx, name=sr_name, width=32 if is_32 else 16)
@@ -265,8 +268,9 @@ def _tail_slot_mask(raw: bytes) -> int:
     return slot_mask
 
 
-# GPR mov hint bits (bit 19, bits 37-40, bit 60) never change the operand or slot linkage.
-_MOV_GPR_HINT_BITS = (1 << 19) | (0xF << 37) | (1 << 60)
+# Spill-load mov hint bits (bit 19, bits 37-40) never change the operand or slot linkage;
+# bit 60 selects r64+ dst on the 8-byte form.
+_MOV_GPR_HINT_BITS = (1 << 19) | (0xF << 37)
 _MOV_GPR_SYNC_BITS = _MOV_GPR_HINT_BITS | (1 << 20) | (0x3 << 25) | (0x7 << 29) | (0x7 << 45) | (0x7 << 61)
 # 8-byte tail bits never set in probes or compiled kernels: bit 32, bit 41, bit 44, and bits 49-59.
 _MOV_GPR_TAIL_RESERVED = (1 << 32) | (1 << 41) | (1 << 44) | (0x7FF << 49)
@@ -326,23 +330,22 @@ def _decode_mov_gpr_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + inst_len]
     is_32 = extract_bits(raw, 3, 1) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True, allow_half_bit18=True)
-    # Byte 1 is a full 8-bit half index, so this form can read r64+ (7-bit ALU source fields cannot).
-    src = reg_from_half("r", raw[1], width=32 if is_32 else 16)
-    fields: Tuple[Tuple[str, Operand], ...] = (("dst", dst), ("src", src))
-    text = f"{dst.format()}, {src.format()}"
+    bank_val = 0
     if inst_len == 8:
+        if (raw[7] & 0x10) != 0:
+            dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
         # Bits 33-36 (bank[0..3]), bits 42-43 (bank[4..5]), and bit 48 (bank[6]) select the
-        # 64-register bank above the r64..r127 window that src names, which kernels with spill
-        # space use (the hardware register is r(64 * (bank + 1) + src - 64)).
+        # 64-word spill bank, yielding per-thread spill slot s(64 * bank + slot).
         bank_val = (
             extract_bits(raw, 33, 4)
             | (extract_bits(raw, 42, 2) << 4)
             | (extract_bits(raw, 48, 1) << 6)
         )
-        bank = Immediate(value=bank_val, width=7)
-        fields = fields + (("bank", bank),)
-        if bank.value != 0:
-            text = f"{text}, bank={bank.value}"
+    # Byte 1 has bit 7 set (0x80..0xff), encoding half-slot 0..127 inside the 64-word bank.
+    src_hreg = (raw[1] - 0x80) + bank_val * 128
+    src = reg_from_half("s", src_hreg, width=32 if is_32 else 16)
+    fields: Tuple[Tuple[str, Operand], ...] = (("dst", dst), ("src", src))
+    text = f"{dst.format()}, {src.format()}"
     return DecodedOperands(
         text=text,
         reads=(src,),
@@ -409,27 +412,23 @@ def _decode_mov_imm32_operands(data: bytes, offset: int) -> DecodedOperands:
     )
     imm = Immediate(value=imm_val, width=32)
     if inst_len == 10:
-        # 10-byte form writes a banked register in the r64..r127 window; bits 19-20 hold bank[0..1]
-        # and bits 65-68 hold bank[2..5] (verified across banks 1..33 in probes.high_regs).
+        # 10-byte form writes a per-thread spill slot s(64 * bank + slot); bits 19-20 hold
+        # bank[0..1] and bits 65-68 hold bank[2..5] (verified across banks 1..33 in probes.high_regs).
         dst_low = extract_bits(raw, 4, 4)
         dst_hi = extract_bits(raw, 22, 1)
         dst_hi2 = extract_bits(raw, 23, 1)
-        reg = 64 + (dst_low | (dst_hi << 4) | (dst_hi2 << 5))
+        bank_val = extract_bits(raw, 19, 2) | (extract_bits(raw, 65, 4) << 2)
+        slot_idx = bank_val * 64 + (dst_low | (dst_hi << 4) | (dst_hi2 << 5))
         if is_32:
-            dst = reg_r(reg, width=32)
+            dst = reg_s(slot_idx, width=32)
         else:
             half: HalfPart = "h" if extract_bits(raw, 18, 1) != 0 else "l"
-            dst = reg_r(reg, width=16, half=half)
-        bank_val = extract_bits(raw, 19, 2) | (extract_bits(raw, 65, 4) << 2)
-        bank = Immediate(value=bank_val, width=6)
-        text = f"{dst.format()}, {imm.format()}"
-        if bank.value != 0:
-            text = f"{text}, bank={bank.value}"
+            dst = reg_s(slot_idx, width=16, half=half)
         return DecodedOperands(
-            text=text,
+            text=f"{dst.format()}, {imm.format()}",
             writes=(dst,),
             immediates=(imm,),
-            fields=(("dst", dst), ("imm", imm), ("bank", bank)),
+            fields=(("dst", dst), ("imm", imm)),
         )
     dst = _short_dst_reg(
         raw,
@@ -465,12 +464,14 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 4]
     is_32 = extract_bits(raw, 3, 1) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
+    if not is_32 and (raw[3] & 0x01) != 0:
+        dst = reg_r(dst.index, width=16, half="h")
+    if (raw[3] & 0x02) != 0:
+        # Bit 25 redirects the destination to per-thread spill slot s0..s63 (bank 0).
+        dst = reg_s(dst.index, width=dst.width, half=dst.half)
     src_raw = extract_bits(raw, 8, 8)
     ctrl = extract_bits(raw, 16, 16)
-    if (ctrl & 0x1F) == 0 and src_raw == 0:
-        if is_32 and (raw[3] & 0x02) != 0:
-            # Bit 25 zeroes a device_atomic return register r(N+64) (probes.atomics; 32-bit only).
-            dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
+    if (raw[2] & 0x1F) == 0 and (raw[3] & 0x1C) == 0 and src_raw == 0:
         imm = Immediate(value=0, width=32 if is_32 else 16)
         # Bits 29-31 name the scoreboard slot to wait on before the write (probes.atomics mov_slot_chain_*).
         zero_sync = _packed_slot_wait_sync(raw[3])
@@ -481,23 +482,24 @@ def _decode_mov_short_operands(data: bytes, offset: int) -> DecodedOperands:
             fields=(("dst", dst), ("src", imm)),
             sync=zero_sync,
         )
-    if (raw[2] & 0x01) != 0:
-        width = 32 if is_32 else 16
-        if raw[3] == 0x08:
-            src = reg_from_half("u", src_raw, width=width)
+    if (raw[2] & 0x01) != 0 and (raw[2] & 0x16) == 0 and (raw[3] & 0x04) == 0:
+        is_uniform = (raw[3] & 0x08) != 0
+        src_hi64 = (raw[3] & 0x10) != 0
+        if not (is_uniform and src_hi64):
+            width = 32 if is_32 else 16
+            if is_uniform:
+                src = reg_from_half("u", src_raw, width=width)
+            else:
+                # Bit 15 (src_raw & 0x80) is a last-use hint; bit 28 (raw[3] & 0x10) adds +64 GPRs.
+                src_hreg = (src_raw & 0x7F) + (128 if src_hi64 else 0)
+                src = reg_from_half("r", src_hreg, width=width)
+            copy_sync = _packed_slot_wait_sync(raw[3])
             return DecodedOperands(
                 text=f"{dst.format()}, {src.format()}",
                 reads=(src,),
                 writes=(dst,),
                 fields=(("dst", dst), ("src", src)),
-            )
-        if raw[3] == 0x00 and src_raw < 0x80:
-            src = reg_from_half("r", src_raw, width=width)
-            return DecodedOperands(
-                text=f"{dst.format()}, {src.format()}",
-                reads=(src,),
-                writes=(dst,),
-                fields=(("dst", dst), ("src", src)),
+                sync=copy_sync,
             )
     return DecodedOperands(
         text=f"{dst.format()}, src={src_raw:#x} ctrl={ctrl:#x}",
@@ -982,7 +984,6 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
     is_32 = (raw[0] & 0x08) != 0
     dst = _short_dst_reg(raw, is_32=is_32, allow_hi=True)
     w = 32 if is_32 else 16
-    s0 = reg_from_half("r", raw[1] & 0x7E, width=w)
 
     lut = (
         ((raw[2] & 0x01) << 3)
@@ -999,32 +1000,21 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
     op_name = lut_names[lut] if lut in lut_names else f"lut{lut:#x}"
     is_imm = (raw[4] & 0x10) != 0
     is_uniform = (raw[5] & 0x02) != 0
-    is_r64_banked = (
-        lut == 0x0 and is_32 and not is_imm and not is_uniform and (raw[4] & 0x20) != 0
-    )
-    if is_r64_banked:
-        # Constant-zero LUT with bit 37 zeroes a device_atomic return register r(N+64) (probes.atomics).
+    is_spill_dst = (raw[4] & 0x20) != 0
+    if is_spill_dst:
+        # Bit 37 redirects dst to per-thread spill slot s(64 * bank + slot) across all LUTs.
+        bank_val = (
+            extract_bits(raw, 44, 1)
+            | (extract_bits(raw, 50, 4) << 1)
+            | (extract_bits(raw, 67, 2) << 5)
+        )
+        dst = reg_s(bank_val * 64 + dst.index, width=dst.width, half=dst.half)
+    elif (raw[5] & 0x10) != 0:
+        # Bit 44 selects r64+ GPR dst when bit 37 is clear.
         dst = reg_r(dst.index + 64, width=dst.width, half=dst.half)
+
     if lut == 0x0:
         # Constant-zero LUT ignores both sources (verified by atomic_val_lane_x with live r0).
-        if is_r64_banked:
-            bank_val = (
-                extract_bits(raw, 44, 1)
-                | (extract_bits(raw, 50, 4) << 1)
-                | (extract_bits(raw, 67, 2) << 5)
-            )
-            bank = Immediate(value=bank_val, width=7)
-            text = f"{op_name} {dst.format()}"
-            if bank.value != 0:
-                text = f"{text}, bank={bank.value}"
-            return DecodedOperands(
-                text=text,
-                reads=(),
-                writes=(dst,),
-                op=op_name,
-                sync=_bitop_sync(raw),
-                fields=(("dst", dst), ("bank", bank)),
-            )
         return DecodedOperands(
             text=f"{op_name} {dst.format()}",
             reads=(),
@@ -1034,6 +1024,8 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
             fields=(("dst", dst),),
         )
 
+    s0_hreg = (raw[1] & 0x7E) + (128 if (raw[5] & 0x01) != 0 else 0)
+    s0 = reg_from_half("r", s0_hreg, width=w)
     reads: List[Register] = [s0]
     imms: List[Immediate] = []
     fields: List[Tuple[str, Operand]] = [("dst", dst), ("a", s0)]
@@ -1051,7 +1043,8 @@ def _decode_bitop_operands(data: bytes, offset: int) -> DecodedOperands:
         fields.append(("b", s1))
         text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
     else:
-        s1 = reg_from_half("r", raw[3] & 0x7E, width=w)
+        s1_hreg = (raw[3] & 0x7E) + (128 if (raw[5] & 0x04) != 0 else 0)
+        s1 = reg_from_half("r", s1_hreg, width=w)
         reads.append(s1)
         fields.append(("b", s1))
         text = f"{op_name} {dst.format()}, {s0.format()}, {s1.format()}"
@@ -1574,9 +1567,11 @@ def _decode_device_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
     raw = data[offset : offset + 14]
     slot = extract_bits(raw, 73, 3)
     # Slot 0 discards the result (atomic_noret_hp96 keeps r64 live across it); slots 1-6 return
-    # the old value in r(N+64) with a 10-bit register bank in bits 30-39 (verified through bank 64).
-    ret_reg = reg_r(64 + (raw[3] & 0x3F)) if slot != 0 else None
-    bank = Immediate(value=extract_bits(raw, 30, 10), width=10) if ret_reg is not None else None
+    # the old value in per-thread spill slot s(64 * bank + slot_in_bank) with a 10-bit bank in
+    # bits 30-39 (verified through bank 64, slot s4097).
+    ret_reg = (
+        reg_s(extract_bits(raw, 30, 10) * 64 + (raw[3] & 0x3F)) if slot != 0 else None
+    )
     writes: Tuple[Register, ...] = (ret_reg,) if ret_reg is not None else ()
     sync = replace(
         _ext_sync(raw, is_async_producer=True, async_domain="atomic", slot_waits=True),
@@ -1613,12 +1608,8 @@ def _decode_device_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
         field_list.append(("val", val_reg))
         field_list.append(("base", base_reg))
         field_list.append(("ctrl", ctrl_imm))
-        if bank is not None:
-            field_list.append(("bank", bank))
         prefix = f"{op_name} {ret_reg.format()}, " if ret_reg is not None else f"{op_name} "
         text = f"{prefix}val={val_reg.format()}, base={base_reg.format()}, ctrl={ctrl:#x}"
-        if bank is not None and bank.value != 0:
-            text = f"{text}, bank={bank.value}"
         return DecodedOperands(
             text=text,
             reads=(val_reg, base_reg),
@@ -1658,11 +1649,6 @@ def _decode_device_atomic_operands(data: bytes, offset: int) -> DecodedOperands:
         if off16 != 0:
             imms.append(off_imm)
             extra_text = f", off={off16:#x}"
-
-    if bank is not None:
-        field_list.append(("bank", bank))
-        if bank.value != 0:
-            extra_text = f"{extra_text}, bank={bank.value}"
 
     if ret_reg is not None:
         text = (
@@ -1713,11 +1699,14 @@ def _decode_local_mem_operands(data: bytes, offset: int, is_store: bool) -> Deco
         elem_width, vec_count = (32, 1)
     data_reg = reg_from_half("r", data_hreg, width=elem_width, count=vec_count)
     idx_reg = reg_from_half("r", raw[4] & 0x7E, width=32)
-    slot = Immediate(value=raw[8], width=8)
     if is_store:
+        slot = Immediate(value=raw[8], width=8)
         reads = (data_reg, idx_reg)
         writes: Tuple[Register, ...] = ()
     else:
+        # Observed local_load encodings store (slot << 2) | 1 in byte 8 (probes.spills
+        # high_pressure_loop, probes.atomics atomic_ret_hp100, probes.high_regs mov_imm32_bank_*).
+        slot = Immediate(value=raw[8] >> 2, width=6)
         reads = (idx_reg,)
         writes = (data_reg,)
     return DecodedOperands(
@@ -1769,7 +1758,7 @@ G15S_OPCODES = (
         length=2,
         kind="sync",
         summary="Waits for one or more asynchronous operations tagged with scoreboard slots 1 through 6 to complete.",
-        provenance="probes.atomics (atomic_ret_hp92, atomic_wait_hp90_a4/hp90_a5/hp92_a5/hp94_a3: each 06xx follows a device_atomic whose result stays parked in r(N+64) across pop_exec, and byte 1 = 1 << (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6) + probes.mpp_large (mm128x64_sg4_f32/f16/bf16: 06f0, 060c, 064c after device_store runs before else_icmp; device_store carries no slot field, so the producers these waits drain are unverified)",
+        provenance="probes.atomics (atomic_ret_hp92, atomic_wait_hp90_a4/hp90_a5/hp92_a5/hp94_a3: each 06xx follows a device_atomic whose result stays parked in spill slot sN across pop_exec, and byte 1 = 1 << (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6) + probes.mpp_large (mm128x64_sg4_f32/f16/bf16: 06f0, 060c, 064c after device_store runs before else_icmp; device_store carries no slot field, so the producers these waits drain are unverified)",
         decode_operands=_decode_wait_operands,
     ),
     OpcodeSpec(
@@ -1779,7 +1768,7 @@ G15S_OPCODES = (
         length=_get_sr_length,
         kind="alu",
         summary="Reads a hardware special register (e.g., thread ID, threadgroup ID, or lane ID) into a 16-bit or 32-bit general-purpose register, tagging the result with a scoreboard slot.",
-        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_dispatch_tptg, sr_quad_is_first vs sr_simd_is_first: byte 1 = 0x94/0x95 for active_thread_index_in_quad/active_thread_index_in_simdgroup, sr_simd_is_first_div, sr_active_count_add1, sr_active_count_div: uniform atomic_fetch_add(1u) elects 0x95 == 0 to add 0x97 and returns prev plus 0x95 per active lane; sr_half_pack_lo vs sr_half_pack_hi: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h, also read as r2h by iadd and threadgroup_store in probes.control_flow barrier_tg and probes.metadata tg_4096b) + probes.control_flow + probes.mma + probes.high_regs (get_sr_lo vs get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd); result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers of the destination wait on (probes.basic sr_slots_1_6: slots 1-6 are waited on by iadd bit 12 and device_store bits 12-17; sr_all6_slots: icmpsel byte-7 bits 61-63 wait on slots 5 and 6; sr_lane_id, sr_sg_id, sr_tgit_x: zext_u16 zeroes only the high half so the following device_store waits on bit 12 for slot 1; sr_icmp_6b and probes.atomics tg_atomic_u32: 6-byte icmp byte-5 bits 45-47 wait on slot 1; probes.atomics atomic_ret_hp92, atomic_wait_hp*: 10-byte icmp byte-7 bits 61-63 wait on slots 1-5); result fields 6-7 never occur, so the rule rejects them; bits 37-40 and 60 of the 8-byte tail are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)",
+        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_dispatch_tptg, sr_quad_is_first vs sr_simd_is_first: byte 1 = 0x94/0x95 for active_thread_index_in_quad/active_thread_index_in_simdgroup, sr_simd_is_first_div, sr_active_count_add1, sr_active_count_div: uniform atomic_fetch_add(1u) elects 0x95 == 0 to add 0x97 and returns prev plus 0x95 per active lane; sr_half_pack_lo vs sr_half_pack_hi: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h, also read as r2h by iadd and threadgroup_store in probes.control_flow barrier_tg and probes.metadata tg_4096b) + probes.control_flow + probes.mma + probes.high_regs (get_sr_lo vs get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd) + probes.atomics (atomic_ret_hp92, atomic_noret_hp96, atomic_wait_hp90_a4: bit 60 on the 8-byte form selects r64+ dst, consumed as r93 by the following imad); result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers of the destination wait on (probes.basic sr_slots_1_6: slots 1-6 are waited on by iadd bit 12 and device_store bits 12-17; sr_all6_slots: icmpsel byte-7 bits 61-63 wait on slots 5 and 6; sr_lane_id, sr_sg_id, sr_tgit_x: zext_u16 zeroes only the high half so the following device_store waits on bit 12 for slot 1; sr_icmp_6b and probes.atomics tg_atomic_u32: 6-byte icmp byte-5 bits 45-47 wait on slot 1; probes.atomics atomic_ret_hp92, atomic_wait_hp*: 10-byte icmp byte-7 bits 61-63 wait on slots 1-5); result fields 6-7 never occur, so the rule rejects them; bits 37-40 of the 8-byte tail are compiler hints with unverified function",
         decode_operands=_decode_get_sr_operands,
     ),
     OpcodeSpec(
@@ -1788,8 +1777,8 @@ G15S_OPCODES = (
         value=b"\x0c\x80\x00\x01",
         length=_mov_gpr_length,
         kind="alu",
-        summary="Copies a 32-bit general-purpose register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose register, using scoreboard slots for asynchronous synchronization.",
-        provenance="probes.mpp_large (mm128x64_sg4_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get_sr) + probes.high_regs (mov_gpr_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov_zero_hi has no such copies) + probes.atomics (every device_atomic old value is read back from its r(N+64) return register: r64 in dev_atomic_*/atomic_simple/atomic_idx_reg, r68/r69 in atomic_ret_hp92, r80 in atomic_ret_hp96, r101 in atomic_ret_hp100) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from r68:r69 and r70:r71); odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0; result slot: bits 29-31 plus one name the scoreboard slot that readers of the destination wait on (probes.atomics mov_slot_chain_a2..a7: the xor that reads a copy with field 0..5 sets bit 45/46/47/61/62/63 for slot 1..6; mov_slot_icmp: icmp byte-7 bits 61-63 = 6 after field 5; probes.high_regs mov_gpr_hi: imad bits 12-17 wait on slot 2..6 after field 1..5); release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source waits on (probes.atomics mov_slot_chain_a2..a7: the mov r64, 0x0 that follows a copy with field 0 waits on slot 1 with bits 29-31, and the lut0x0 r64 that follows a copy with field 1..5 sets bit 46/47/61/62/63 for slot 2..6), field 6 means no release slot (probes.atomics atomic_idx_reg and atomic_op_*: the copy is followed only by a store of its destination), and field 7 is get_sr; 8B forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of a producer slot s = 1..3 set bit 44 + s (including s = 3 at bit 47 in atomic_wait_hp90_a6), and s = 4..6 set bit 57 + s, and omit the wait bit after a wait instruction already drained the slot); register bank: bits 33-36 (bank[0..3]), bits 42-43 (bank[4..5]), and bit 48 (bank[6]) select the 64-register bank above the r64..r127 window that byte 1 names, so the copy reads r(64 * (bank + 1) + n) for window register r(64 + n), and the decoder keeps src in window numbering with bank as a separate field (probes.atomics: the device_atomic and bitop lut0x0 that write the copied return register repeat the same bank across banks 0 through 64 in mov_local_off, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, atomic_bank_arr256, atomic_bank_arr1024, atomic_bank_arr2048, and atomic_bank_arr4096); bits 18, 21, 27, and 28, result fields 6-7, release field 7, and the 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19, 37-40, and 60 are compiler hints with unverified function: both values of each bit occur with the same operand and slot linkage, bit 19 is set on most copies and clear on many copies at block entries (probes.mpp_large), bits 37-39 = 3 or bit 40 mark copies at kernel or loop-body entry (probes.mpp_large), and bit 60 occurs only with dst < r32 in kernels that use r70+ (probes.atomics atomic_*_hp*, probes.mpp_large)",
+        summary="Asynchronously loads a 32-bit per-thread spill/local slot s(64 * bank + slot) into a general-purpose register (r0 through r95), using scoreboard slots for synchronization.",
+        provenance="probes.mpp_large (mm128x64_sg4_f16: bitop lut0xc with bit 37 spills values to s3..s24 and mov reloads them into GPRs, with bit 60 on the 8-byte form selecting r64+ dst such as 4c8e090100400010/5c90090100000010 reloading s7/s8 into r68/r69 for the following mma acc.f32) + probes.high_regs (mov_gpr_hi: reloads spilled values from s0..s100 into GPRs for the final imad chain; mov_zero_hi has no spill space and no such loads) + probes.atomics (every device_atomic old value is read back from its sN return slot: s0 in dev_atomic_*/atomic_simple/atomic_idx_reg, s4/s5 in atomic_ret_hp92 while GPRs r64..r92 stay live untouched, s16 in atomic_ret_hp96, s101 in atomic_ret_hp100; bit 60 loads into r64+ as verified by atomic_wait_hp90_a4 where cc86498500200010 writes r92 read by the following iadd) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from s4:s5 and s6:s7); byte 1 has bit 7 set and names half-slot 0..127 inside the 64-word spill bank, odd byte-1 values never occur on 32-bit loads, and byte 3 & 7 == 6 with bit 20 set is get_sr; result slot: bits 29-31 plus one name the scoreboard slot that readers of the destination wait on (probes.atomics mov_slot_chain_a2..a7: the xor that reads a load with field 0..5 sets bit 45/46/47/61/62/63 for slot 1..6; mov_slot_icmp: icmp byte-7 bits 61-63 = 6 after field 5; probes.high_regs mov_gpr_hi: imad bits 12-17 wait on slot 2..6 after field 1..5); release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source slot waits on (probes.atomics mov_slot_chain_a2..a7: mov s0, 0x0 after field 0 waits on slot 1 with bits 29-31, and bitop lut0x0 s0 after field 1..5 sets bit 46/47/61/62/63 for slot 2..6), field 6 means no release slot, and field 7 is get_sr; 8-byte forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of producer slot s = 1..3 set bit 44 + s, and s = 4..6 set bit 57 + s); spill bank: bits 33-36 (bank[0..3]), bits 42-43 (bank[4..5]), and bit 48 (bank[6]) select the 64-word spill bank s(64 * bank + slot), matching spill_bytes // 4 across banks 0 through 64 in mov_local_off, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, and atomic_bank_arr256..arr4096; bits 18, 21, 27, and 28, result fields 6-7, release field 7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -1798,8 +1787,8 @@ G15S_OPCODES = (
         value=b"\x04\x80\x00\x00",
         length=_mov_gpr_length,
         kind="alu",
-        summary="Copies a 16-bit general-purpose half-register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose half-register, using scoreboard slots for asynchronous synchronization.",
-        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a2/e4a655a2 r30h; mm128x64_sg4_f32: 448e1862 r4l, 54ba4004 r21l; mm64x128_sg4_f32: 04800400 r0h, 848c1820 r8l, 44800800 r4l, b4a61522 r11h; mm128x64_sg4_f32 on applegpu_g16g: 0480152000000010 r0h) + probes.atomics (atomic_old_u16_ll/hh/lh/hl/pack_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, r64l, 148109a6 r1l, r64h, 04800da6 r0h, r64l, 04810da6 r0h, r64h, 14810da6 r1h, r64h); unified 16-bit GPR mov (byte 3 bit 0 clear, get_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard fields of the 32-bit GPR mov: result slot bits 29-31 plus one (probes.atomics atomic_old_u16_*: field 5, and the device_store that reads the 16-bit copy sets bit 17 for slot 6), release slot bits 20, 25, and 26 plus one (field 6, because r64 is never overwritten), the 8B wait tail, and the 7-bit register bank (bits 33-36, 42-43, and 48); bits 21, 27, and 28, result fields 6-7, and the 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19, 37-40, and 60 are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)",
+        summary="Asynchronously loads a 16-bit per-thread spill/local half-slot s(64 * bank + slot)l/h into a general-purpose half-register, using scoreboard slots for synchronization.",
+        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a200000010 loads s18l into r94h via bit 60; mm128x64_sg4_f32: 448e1862 r4l, s7l and 54ba4004 r21l, s29l; mm64x128_sg4_f32: 04800400 r0h, s0l) + probes.atomics (atomic_old_u16_ll/hh/lh/hl/pack_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, s0l, 148109a6 r1l, s0h, 04800da6 r0h, s0l, 04810da6 r0h, s0h, 14810da6 r1h, s0h); unified 16-bit spill-load mov (byte 3 bit 0 clear, get_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard, r64+ bit 60, and 7-bit spill-bank fields of the 32-bit spill-load mov; bits 21, 27, and 28, result fields 6-7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -1808,8 +1797,8 @@ G15S_OPCODES = (
         value=b"\x04\x80\x02",
         length=_mov_imm32_length,
         kind="alu",
-        summary="Loads a 32-bit immediate value into a 16-bit or 32-bit general-purpose register (with optional 64-register bank selection in the 10-byte form).",
-        provenance="probes.basic (mov_imm_128..0x12345678, mov_imm_multi_regs, mov_imm_f16_multi, mov_imm32_high_regs_2, st_f32_*) + probes.scoreboard (loop_load_compute) + probes.high_regs (mov_imm32_lo vs mov_imm32_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd; mov_imm32_b18_lo vs mov_imm32_b18_hi/mov_imm32_b18_flag: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h; mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_u16: bit 19 = dst[7] (+64) on the 8-byte form, verified by device_store across r65..r95 with b22 = 0/1; b19 = 1 with b23 = 1 for r96..r127 not emitted by the compiler) + probes.mpp_large (coop_64x128_sg4_f16: 9ca00a0000000000 r73, 0x20 and 84e00a000e000000 r72l, 0x3e0; mm128x64_sg4_f16: fca04a0000000000 r95, 0x20 and aca00a0000000000 r74, 0x20; k0_64x32_sg4_f16: 4481260000000000 r4h, 0x1); probes.high_regs mov_imm32_b19_r80_r95, mov_imm32_b19_store, and mov_imm32_bank_arr64..arr2048: bit 16 selects a 10-byte banked form whose destination lies in the r64..r127 window with a 6-bit register bank in bits 19-20 (bank[0..1]) and bits 65-68 (bank[2..5]), verified across banks 1, 2, 3, 4, 5, 9, 17, and 33 against the GPR mov that reads back the written register (and in mov_imm32_b19_store a device_store reads the destination immediately without a slot wait); bit 20 never occurs on the 8-byte form, so the length check rejects it; the remaining 10-byte tail bits are unverified: bit 69 is always 1 (byte 8 & 0xe1 == 0x20), and bits 77-79 take values 0-5 across runs of consecutive 10-byte forms; byte-4 bits 37-39 = 3 at mov_imm32_b19_r80_r95 0846 match the GPR mov hint field and have unverified function",
+        summary="Loads a 32-bit immediate value into a 16-bit or 32-bit general-purpose register (8-byte form) or a per-thread spill/local slot (10-byte form).",
+        provenance="probes.basic (mov_imm_128..0x12345678, mov_imm_multi_regs, mov_imm_f16_multi, mov_imm32_high_regs_2, st_f32_*) + probes.scoreboard (loop_load_compute) + probes.high_regs (mov_imm32_lo vs mov_imm32_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd; mov_imm32_b18_lo vs mov_imm32_b18_hi/mov_imm32_b18_flag: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h; mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_u16: bit 19 = dst[7] (+64) on the 8-byte form writing hardware GPRs r64..r95, verified by device_store and by coop_64x128_sg4_f16 with spill_bytes = 0) + probes.mpp_large (coop_64x128_sg4_f16: 9ca00a0000000000 r73, 0x20 and 84e00a000e000000 r72l, 0x3e0; mm128x64_sg4_f16: fca04a0000000000 r95, 0x20; k0_64x32_sg4_f16: 4481260000000000 r4h, 0x1); probes.high_regs mov_imm32_b19_r80_r95, mov_imm32_b19_store, and mov_imm32_bank_arr64..arr2048: bit 16 selects a 10-byte form writing per-thread spill slot s(64 * bank + slot) with a 6-bit bank in bits 19-20 (bank[0..1]) and bits 65-68 (bank[2..5]), verified across banks 1, 2, 3, 4, 5, 9, 17, and 33 against the spill-load mov that reads back the written slot; bit 20 never occurs on the 8-byte form, so the length check rejects it; the remaining 10-byte tail bits are unverified: bit 69 is always 1 (byte 8 & 0xe1 == 0x20), and bits 77-79 take values 0-5 across runs of consecutive 10-byte forms",
         decode_operands=_decode_mov_imm32_operands,
     ),
     OpcodeSpec(
@@ -1838,8 +1827,8 @@ G15S_OPCODES = (
         value=b"\x03\x00\x00",
         length=4,
         kind="alu",
-        summary="Zeroes a 16-bit or 32-bit general-purpose register (optionally waiting on a scoreboard slot or targeting an atomic return register) or copies from a general-purpose (r0 through r63) or uniform register.",
-        provenance="probes.basic (mov_imm_0, ld_f32_const0, probe_mov_u, mov_reg_half) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad) + probes.atomics (32-bit zero form with bit 25 zeroes the device_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic_ret_hp92, and in atomic_self_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified, because Metal 4.0 rejects 16-bit atomic<ushort>/atomic<half> and atomic_bool_xchg lowers to 32-bit device_atomic xchg preceded by 32-bit mov r64, 0x0, and 16-bit zero accumulators under r64+ pressure stay in r0..r63); zero-form bits 29-31 name the scoreboard slot to wait on before the write (probes.atomics mov_slot_chain_a2: 0b000022 waits on slot 1, the release slot of the preceding copy of r64; atomic_val_exception: 0b0000c2 waits on slot 6 after a copy with release slot 6)",
+        summary="Zeroes a 16-bit or 32-bit general-purpose register or per-thread spill slot (s0 through s63), or copies from a general-purpose (r0 through r127) or uniform register, optionally waiting on a scoreboard slot.",
+        provenance="probes.basic (mov_imm_0, ld_f32_const0, mov_uniform_scalars) + probes.control_flow + probes.mma + probes.high_regs (mov_zero_lo vs mov_zero_hi: bit 23 = r32+ dst; mov_gpr_hi: 1b0401c2 copies r2 to spill slot s1 while waiting on slot 6; mov_imm32_b18_lo: bit 24 = dst.half for 16-bit dst, bit 15 = last-use hint on GPR src; mov_imm32_b19_store: bit 28 adds +64 to GPR src across r64..r67) + probes.mpp_large (mm128x64_sg4_f16: cb260912 spills r83 to s12; mm128x64_sg4_f32: 73080922 spills r4l to s7l, b33a4110/b33b4111 copy r93l/r93h to r27l/r27h) + probes.atomics (bit 25 redirects dst to spill slot s0..s63 on both zero and copy forms: 4b000002/5b000002 zero s4/s5 before atomics in atomic_ret_hp92, and 0b000002 zeroes s0 in atomic_self_idx while r0 stays live); bits 29-31 name the scoreboard slot (1-6) to wait on before the write (probes.atomics mov_slot_chain_a2: 0b000022 waits on slot 1, atomic_val_exception: 0b0000c2 waits on slot 6)",
         decode_operands=_decode_mov_short_operands,
     ),
     OpcodeSpec(
@@ -1868,8 +1857,8 @@ G15S_OPCODES = (
         value=b"\x67\x01",
         length=14,
         kind="mem",
-        summary="Executes an asynchronous atomic read-modify-write operation (e.g., add, exchange, compare-and-swap, or bitwise logic) in device memory, optionally returning the previous value in r(N+64) via a scoreboard slot.",
-        provenance="probes.atomics (dst = return register r(64 + (byte3 & 0x3f)) when producer slot != 0, zeroed by the compiler first: atomic_ret_hp92/hp96/hp100 byte 3 = 0x04/0x05, 0x10, 0x65 read back from r68/r69, r80, r101; return-register bank = bits 30-39, matching the GPR mov and bitop lut0x0 bank across banks 0 through 64 in mov_local_on, atomic_bank_hp127, atomic_bank_hp254, atomic_bank_arr256, atomic_bank_arr1024, atomic_bank_arr2048, and atomic_bank_arr4096; base = bits 40-46, uniform u(2*N):u(2*N+1) when bit 104 is 0 (atomic_base_u1/u3) and GPR rN:r(N+1) when bit 104 is 1 (atomic_gpr_base_multi, where bit 77 is the GPR-base last-use hint); val = bits 47-53: atomic_val_lane_x/y/z/w use q.x..q.w = r0..r3, atomic_val_exception uses val=r0/r2 and idx=r1/r3, atomic_ret_hp92 the simd_reduce sum r94, atomic_self_idx val = idx = r5; cas reads desired, expected from val, val + 1: atomic_op_cas_u32 desired r0, expected r1; op = bits 97-100 across all addressing modes: atomic_op_* and atomic_off20000_sub/xchg differ only there, add 0, and 1, cas 2, fadd 3, smax 4, smin 5, or 6, sub 0xb, umax 0xc, umin 0xd, xchg 0xe, xor 0xf; addressing uses idx_kind = bits 105-106 and scale_code = bits 101-103 (shift 0/2/3/4 for codes 1/3/4/0): idx_kind = 0 computes byte offset (imm16 << shift) + off16 from bits 54-69 and bits 80-95 (verified across atomic_imm_off_1..131072 including 16383..16386 and 20000..20002), idx_kind = 1 selects a GPR index in bits 54-61 (32-bit when bit 63 is 1, 16-bit half-reg with bit 54 = idx.half when bit 63 is 0, bit 79 = signed, bit 64 = idx last-use hint, plus optional off16 in bits 80-95; verified by atomic_idx_reg, atomic_idx_u16/i16/i32, atomic_b64_dead vs atomic_b64_live, and atomic_gpr_base_multi), and idx_kind = 2 selects a uniform register index (atomic_u_idx and atomic_off_65537); producer slot = bits 73-75: 0 discards the result without writing dst (atomic_noret has no zeroing or read-back, and atomic_noret_hp96 keeps r64 live from device_load r61..r64 across a slot-0, byte-3=0x00 atomic into mov r5, r64 after pop_exec), slots 1-6 match the wait masks in atomic_wait_hp*) + probes.scoreboard (atomic_ld_use); unverified: bit 78 (compiler hint that varies without changing operands, address, or slot), bit 62 on register-index forms, unobserved scale_code values (2 and 5-7), and idx_kind = 3" + _EXT_SLOT_WAITS,
+        summary="Executes an asynchronous atomic read-modify-write operation (e.g., add, exchange, compare-and-swap, or bitwise logic) in device memory, optionally returning the previous value in per-thread spill slot s(64 * bank + slot) via a scoreboard slot.",
+        provenance="probes.atomics (dst = per-thread spill slot s(64 * bank + (byte3 & 0x3f)) when producer slot != 0, zeroed by the compiler first: atomic_ret_hp92/hp96/hp100 byte 3 = 0x04/0x05, 0x10, 0x65 read back from s4/s5, s16, s101; 10-bit spill bank = bits 30-39, matching the spill-load mov and bitop bit-37 bank across banks 0 through 64 in mov_local_on, atomic_bank_hp127, atomic_bank_hp254, atomic_bank_arr256, atomic_bank_arr1024, atomic_bank_arr2048, and atomic_bank_arr4096; base = bits 40-46, uniform u(2*N):u(2*N+1) when bit 104 is 0 (atomic_base_u1/u3) and GPR rN:r(N+1) when bit 104 is 1 (atomic_gpr_base_multi, where bit 77 is the GPR-base last-use hint); val = bits 47-53: atomic_val_lane_x/y/z/w use q.x..q.w = r0..r3, atomic_val_exception uses val=r0/r2 and idx=r1/r3, atomic_ret_hp92 the simd_reduce sum r94, atomic_self_idx val = idx = r5; cas reads desired, expected from val, val + 1: atomic_op_cas_u32 desired r0, expected r1; op = bits 97-100 across all addressing modes: atomic_op_* and atomic_off20000_sub/xchg differ only there, add 0, and 1, cas 2, fadd 3, smax 4, smin 5, or 6, sub 0xb, umax 0xc, umin 0xd, xchg 0xe, xor 0xf; addressing uses idx_kind = bits 105-106 and scale_code = bits 101-103 (shift 0/2/3/4 for codes 1/3/4/0): idx_kind = 0 computes byte offset (imm16 << shift) + off16 from bits 54-69 and bits 80-95 (verified across atomic_imm_off_1..131072 including 16383..16386 and 20000..20002), idx_kind = 1 selects a GPR index in bits 54-61 (32-bit when bit 63 is 1, 16-bit half-reg with bit 54 = idx.half when bit 63 is 0, bit 79 = signed, bit 64 = idx last-use hint, plus optional off16 in bits 80-95; verified by atomic_idx_reg, atomic_idx_u16/i16/i32, atomic_b64_dead vs atomic_b64_live, and atomic_gpr_base_multi), and idx_kind = 2 selects a uniform register index (atomic_u_idx and atomic_off_65537); producer slot = bits 73-75: 0 discards the result without writing dst (atomic_noret has no zeroing or read-back, and atomic_noret_hp96 keeps r64 live across a slot-0 atomic), slots 1-6 match the wait masks in atomic_wait_hp*) + probes.scoreboard (atomic_ld_use); unverified: bit 78 (compiler hint that varies without changing operands, address, or slot), bit 62 on register-index forms, unobserved scale_code values (2 and 5-7), and idx_kind = 3" + _EXT_SLOT_WAITS,
         decode_operands=_decode_device_atomic_operands,
     ),
     OpcodeSpec(
@@ -1928,8 +1917,8 @@ G15S_OPCODES = (
         value=b"\x6f",
         length=12,
         kind="mem",
-        summary="Issues an asynchronous load from per-thread local (spill) memory into general-purpose registers.",
-        provenance="probes.spills (high_pressure_loop)",
+        summary="Issues an asynchronous load from dynamically indexed per-thread local (spill) memory into general-purpose registers.",
+        provenance="probes.spills (high_pressure_loop: byte 8 encodes (slot << 2) | 1, matching local_store byte 8 slots 0..3) + probes.atomics (atomic_ret_hp100: byte 8 = 0x11 -> slot 4) + probes.high_regs (mov_imm32_bank_arr64..arr2048: byte 8 = 0x41 -> slot 0x10)",
         decode_operands=_decode_local_load_operands,
     ),
     OpcodeSpec(
@@ -2058,8 +2047,8 @@ G15S_OPCODES = (
         value=b"\x03\x00\x06",
         length=10,
         kind="alu",
-        summary="Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands, with scoreboard-slot wait bits.",
-        provenance="probes.int_alu (and/or/xor/not/bitop_imm_vals) + probes.mma (tg_ld_st_barrier) + probes.high_regs (mov_zero_hi: bit 23 = r32+ dst, lut0xc r32<-r33 chain read by imad r32l) + probes.atomics (constant-zero LUT omits source reads: in atomic_val_lane_x, 0b000600200000140000 runs right after an unwaited device_load to r0; its 32-bit register form with bit 37 zeroes the device_atomic return register r(N+64) with a 7-bit register bank in bit 44 (bank[0]), bits 50-53 (bank[1..4]), and bits 67-68 (bank[5..6]), matching the following device_atomic and GPR mov across banks 0 through 64 in atomic_ret_hp100, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, and atomic_bank_arr256..arr4096; every such encoding precedes a device_atomic, while lut0xc copies with bit 37 in probes.high_regs/mpp_large keep their plain destination; 16-bit, immediate, and uniform lut0x0 forms with bit 37 unverified); bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6, the layout of the 8-byte GPR mov tail (probes.atomics mov_slot_chain_a2..a7: the xor that reads a GPR mov copy with result slot s and the lut0x0 r64 that follows a copy with release slot s both set the bit for slot s)",
+        summary="Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands targeting a GPR (r0 through r95) or per-thread spill slot, with scoreboard-slot wait bits.",
+        provenance="probes.int_alu (and_u32, or_u32, xor_u32, not_u32, bitop_imm_vals) + probes.mma (tg_ld_st_barrier) + probes.high_regs (mov_zero_hi: bit 23 = r32+ dst; mov_gpr_hi, mov_imm32_b19_r73_r78, mov_imm32_b19_r80_r95, mov_imm32_b19_store, mov_imm32_bank_arr64..arr2048: bit 40 adds +64 to s0, bit 42 adds +64 to GPR s1, and when bit 37 is clear bit 44 adds +64 to GPR dst across r64..r95; when bit 37 is set, dst is redirected to per-thread spill slot s(64 * bank + slot) across all LUTs (lut0x0, lut0xc, xor, and) with a 7-bit bank in bit 44 (bank[0]), bits 50-53 (bank[1..4]), and bits 67-68 (bank[5..6])) + probes.mpp_large (mm128x64_sg4_f16: 4b014f83302200000000 writes and result to s20 read back by mov r1, s20; lut0xc copies with bit 37 spill r64..r95 into s3..s24) + probes.atomics (constant-zero LUT omits source reads: in atomic_val_lane_x, 0b000600200000140000 zeroes s0 right after an unwaited device_load to r0; banks 0 through 64 verified in atomic_ret_hp100, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, and atomic_bank_arr256..arr4096); bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6, matching the 8-byte spill-load mov tail (probes.atomics mov_slot_chain_a2..a7)",
         decode_operands=_decode_bitop_operands,
     ),
     OpcodeSpec(

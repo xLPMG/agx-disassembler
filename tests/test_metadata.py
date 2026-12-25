@@ -151,11 +151,11 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(pre.active_bytes, 38)
         self.assertEqual(pre.padding_bytes, 26)
         self.assertEqual(pre.decode_result.unknown_bytes, 0)
-        # The constant buffer pointer is copied out of r68:r69 into the device_load base r0:r1.
+        # The constant buffer pointer is copied out of s4:s5 into the device_load base r0:r1.
         first = pre.decode_result.instructions[0]
         second = pre.decode_result.instructions[1]
-        self.assertEqual((first.mnemonic, first.operands), ("mov", "r0, r68"))
-        self.assertEqual((second.mnemonic, second.operands), ("mov", "r1, r69"))
+        self.assertEqual((first.mnemonic, first.operands), ("mov", "r0, s4"))
+        self.assertEqual((second.mnemonic, second.operands), ("mov", "r1, s5"))
 
         formatted = format_preamble(pre)
         self.assertIn("active=38 padding=26", formatted)

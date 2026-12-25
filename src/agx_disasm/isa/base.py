@@ -5,7 +5,7 @@ from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple, Uni
 
 
 OpcodeKind = Literal["alu", "mem", "mma", "branch", "sync", "stop", "other"]
-RegFile = Literal["r", "u", "sr"]
+RegFile = Literal["r", "u", "s", "sr"]
 HalfPart = Literal["l", "h"]
 AsyncDomain = Literal["", "device", "threadgroup", "local", "atomic", "mma", "move"]
 BarrierScope = Literal["", "threadgroup", "simdgroup"]
@@ -22,8 +22,9 @@ class Register:
     """Structured GPU register or contiguous register range operand.
 
     Attributes:
-        file: Register file (``"r"`` GPR, ``"u"`` uniform, ``"sr"`` special register).
-        index: Register index (32-bit GPR/uniform index, or special register ID).
+        file: Register file (``"r"`` GPR, ``"u"`` uniform, ``"s"`` per-thread spill/local
+            slot, ``"sr"`` special register).
+        index: Register index (32-bit GPR/uniform/spill word index, or special register ID).
         width: Element bit-width (multiple of 16, e.g. 16, 32, 64).
         half: Optional 16-bit lane half (``"l"`` or ``"h"``) when ``width == 16``.
         count: Number of consecutive elements of ``width`` bits (e.g. vector loads or MMA tiles).
@@ -38,7 +39,7 @@ class Register:
     name: str = ""
 
     def __post_init__(self) -> None:
-        if self.file not in ("r", "u", "sr"):
+        if self.file not in ("r", "u", "s", "sr"):
             raise ValueError(f"Invalid register file {self.file!r}")
         if self.index < 0:
             raise ValueError(f"Register index must be >= 0, got {self.index}")
@@ -49,7 +50,7 @@ class Register:
         if self.half is not None:
             if self.half not in ("l", "h"):
                 raise ValueError(f"Invalid register half {self.half!r}")
-            if self.file not in ("r", "u"):
+            if self.file not in ("r", "u", "s"):
                 raise ValueError(f"Special register cannot specify half={self.half!r}")
             if self.width != 16:
                 raise ValueError(
@@ -279,13 +280,23 @@ def reg_u(
     return Register(file="u", index=index, width=width, half=half, count=count)
 
 
+def reg_s(
+    index: int,
+    width: int = 32,
+    half: Optional[HalfPart] = None,
+    count: int = 1,
+) -> Register:
+    """Construct a per-thread spill/local slot (``sN``) operand."""
+    return Register(file="s", index=index, width=width, half=half, count=count)
+
+
 def reg_sr(index: int, name: str = "", width: int = 32) -> Register:
     """Construct a special register (``sr``) operand."""
     return Register(file="sr", index=index, width=width, name=name)
 
 
 def reg_from_half(
-    file: Literal["r", "u"],
+    file: Literal["r", "u", "s"],
     hreg: int,
     width: int = 16,
     count: int = 1,

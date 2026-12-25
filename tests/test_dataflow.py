@@ -318,6 +318,45 @@ class DataflowTests(unittest.TestCase):
             payload = json.loads(json.dumps(to_json_dict(binary, res, cfg, df)))
             self.assertEqual(payload["decode"]["coverage_pct"], 100.0)
 
+    def test_spill_slots_disjoint_from_gprs_and_banks_do_not_alias(self) -> None:
+        # Real GPR r64 stays disjoint from spill slot s0, and spill banks s257 / s4097 stay
+        # disjoint from s1 without inflating GPR pressure or max_gpr_index.
+        stream = (
+            "0c910a1004088808"              # 0x00: mov_imm32 r64, 0x11111111 (real GPR r64)
+            "0b000002"                      # 0x08: mov s0, 0x0 (spill slot s0, bank 0)
+            "1cb30b320c0899092260"          # 0x0c: mov_imm32 s321, 0x33333333 (bank 5, slot 1)
+            "1cb30b320c0899093060"          # 0x16: mov_imm32 s2113, 0x33333333 (bank 33, slot 1)
+            "0c8010a5"                      # 0x20: mov r0, s0
+            "1c8209a100200100"              # 0x24: mov r1, s4097 (bank 64, slot 1; distinct from s321/s2113)
+            "cb80c110"                      # 0x2c: mov r60, r64 (reads real GPR r64 untouched by s0 write)
+            "0e000000"                      # 0x30: stop
+        )
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=bytes.fromhex(stream),
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="spill-disjoint",
+            source_path="synthetic",
+        )
+        res = decode(binary)
+        cfg = build_cfg(res)
+        df = analyze_dataflow(cfg)
+        self.assertEqual(df.max_gpr_index, 64)
+        self.assertEqual(df.blocks[cfg.entry].live_in, ())
+        # r60 at 0x2c is fed by r64 at 0x00 (NOT s0 at 0x08).
+        defs_0x2c = {(e.def_offset, e.file, e.half_slot) for e in df.defs_for(0x2C)}
+        self.assertEqual(defs_0x2c, {(0x00, "r", 128), (0x00, "r", 129)})
+        # r0 at 0x20 is fed by s0 at 0x08 (NOT r64 at 0x00).
+        defs_0x20 = {(e.def_offset, e.file, e.half_slot) for e in df.defs_for(0x20)}
+        self.assertEqual(defs_0x20, {(0x08, "s", 0), (0x08, "s", 1)})
+        # s4097 at 0x24 does NOT alias s321 at 0x0c or s2113 at 0x16.
+        self.assertEqual(df.defs_for(0x24), ())
+        payload = to_json_dict(binary, res, cfg, df)
+        edge_regs = [e["reg"] for e in payload["dataflow"]["def_use_edges"]]
+        self.assertIn("s0l", edge_regs)
+        self.assertIn("r64l", edge_regs)
+
 
 if __name__ == "__main__":
     unittest.main()

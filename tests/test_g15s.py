@@ -3,7 +3,7 @@
 import unittest
 
 from agx_disasm.decoder import DecodeResult, decode
-from agx_disasm.isa.base import Immediate, reg_r, reg_sr, reg_u
+from agx_disasm.isa.base import Immediate, reg_r, reg_s, reg_sr, reg_u
 from agx_disasm.isa.g15s import G15S_ISA
 from agx_disasm.macho import KernelBinary
 
@@ -284,12 +284,12 @@ class G15sIsaTests(unittest.TestCase):
             "2f00560c030492400200"          # sfu floor r6, r1
             "470456020300042c1a00"          # simd_shuffle r1, r0
             "bf11540403081403"              # simd_reduce r2, r2
-            "6711540000800100004200002000"  # device_atomic add r64, val=r3, base=u0:u1, idx=imm(0x0)
-            "2c8019a500200000"              # mov r2, r64 (atomic result read-back)
+            "6711540000800100004200002000"  # device_atomic add s0, val=r3, base=u0:u1, idx=imm(0x0)
+            "2c8019a500200000"              # mov r2, s0 (atomic result read-back)
             "67035602040200001c00004c"      # threadgroup_atomic val=r1, base=u2, idx=r0h
             "17175404030c00482202"          # alu_17_ext r2l, src0=r3l
             "ef0056260402d7420060"          # local_store reg=r19..r22, idx=r2, slot=0x0
-            "6f0054120402970009000300"      # local_load reg=r9..r12, idx=r2, slot=0x9
+            "6f0054120402970009000300"      # local_load reg=r9..r12, idx=r2, slot=0x2 (byte 8 = (2<<2)|1)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -314,9 +314,9 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(res.instructions[7].mnemonic, "device_atomic")
         self.assertEqual(res.instructions[7].subop, "add")
         self.assertEqual(res.instructions[7].reads, (reg_r(3), reg_u(0, width=64)))
-        self.assertEqual(res.instructions[7].writes, (reg_r(64),))
+        self.assertEqual(res.instructions[7].writes, (reg_s(0),))
         self.assertEqual(res.instructions[8].mnemonic, "mov")
-        self.assertEqual(res.instructions[8].reads, (reg_r(64),))
+        self.assertEqual(res.instructions[8].reads, (reg_s(0),))
         self.assertEqual(res.instructions[8].writes, (reg_r(2),))
         self.assertEqual(res.instructions[9].mnemonic, "threadgroup_atomic")
         self.assertEqual(
@@ -332,7 +332,7 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(res.instructions[12].mnemonic, "local_load")
         self.assertEqual(res.instructions[12].reads, (reg_r(2),))
         self.assertEqual(res.instructions[12].writes, (reg_r(9, count=4),))
-        self.assertEqual(res.instructions[12].immediates, (Immediate(value=9, width=8),))
+        self.assertEqual(res.instructions[12].immediates, (Immediate(value=2, width=6),))
 
     def test_truncated_instruction_coalesced_as_unknown(self) -> None:
         # 4 bytes of a 14-byte device_load cannot match device_load;
@@ -451,23 +451,24 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[2].writes, (reg_r(48),))
         self.assertEqual(insts[3].operands, "r95, 0x20")
         self.assertEqual(insts[3].writes, (reg_r(95),))
-        self.assertEqual(insts[4].operands, "r30h, r82l")
-        self.assertEqual(insts[4].writes, (reg_r(30, width=16, half="h"),))
-        self.assertEqual(insts[5].operands, "r21l, r93l")
+        self.assertEqual(insts[4].operands, "r94h, s18l")
+        self.assertEqual(insts[4].writes, (reg_r(94, width=16, half="h"),))
+        self.assertEqual(insts[5].operands, "r21l, s29l")
         self.assertEqual(insts[10].operands, "slots=3,4,5,6")
         self.assertEqual(insts[11].operands, "r6, r7, 0x5")
         self.assertEqual(insts[12].operands, "r4h, 0x1")
         self.assertEqual(insts[12].writes, (reg_r(4, width=16, half="h"),))
         self.assertIsNone(insts[13].branch_target)
 
-    def test_gpr_mov_reads_r64_plus_sources(self) -> None:
+    def test_gpr_mov_reads_spill_slots_and_bit60_dst(self) -> None:
         stream = (
-            "4c8e090100400010"  # mov r4, r71 (mm128x64_sg4_f16: copies mma result r71..r72 into the next mma's c)
-            "5c90090100000010"  # mov r5, r72
-            "5ca2090102000000"  # mov r5, r81, bank=1 (high_regs mov_gpr_hi: post-loop accumulator copy)
-            "bcc8498502000010"  # mov r27, r100, bank=1 (bit 22 = r16+ dst, byte 3 = 0x85)
-            "0c8010a5"  # mov r0, r64 (4B form)
+            "4c8e090100400010"  # mov r68, s7 (mm128x64_sg4_f16: bit 60 = r64+ dst, reloads s7 into r68)
+            "5c90090100000010"  # mov r69, s8
+            "5ca2090102000000"  # mov r5, s81 (high_regs mov_gpr_hi: bank=1, slot=17 -> s81)
+            "bcc8498502000010"  # mov r91, s100 (bit 60 = +64 dst, bit 22 = +16 -> r91; bank=1, slot=36 -> s100)
+            "0c8010a5"  # mov r0, s0 (4B form)
             "1ca01006"  # get_sr r1, tid.x: byte 3 & 7 == 6 stays a special-register read
+            "dca0510600000010"  # get_sr r93, tid.x (atomic_ret_hp92: 8B bit 60 = r64+ dst)
             "0e000000"  # stop
         )
         res = _decode_hex(stream)
@@ -475,15 +476,26 @@ class G15sIsaTests(unittest.TestCase):
         insts = res.instructions
         self.assertEqual(
             [(inst.mnemonic, len(inst.raw)) for inst in insts],
-            [("mov", 8), ("mov", 8), ("mov", 8), ("mov", 8), ("mov", 4), ("get_sr", 4), ("stop", 4)],
+            [
+                ("mov", 8),
+                ("mov", 8),
+                ("mov", 8),
+                ("mov", 8),
+                ("mov", 4),
+                ("get_sr", 4),
+                ("get_sr", 8),
+                ("stop", 4),
+            ],
         )
-        expected = [(4, 71, ""), (5, 72, ""), (5, 81, ", bank=1"), (27, 100, ", bank=1"), (0, 64, "")]
+        expected = [(68, 7), (69, 8), (5, 81), (91, 100), (0, 0)]
         for index in range(len(expected)):
-            dst_index, src_index, bank_text = expected[index]
+            dst_index, slot_index = expected[index]
             self.assertEqual(insts[index].writes, (reg_r(dst_index),))
-            self.assertEqual(insts[index].reads, (reg_r(src_index),))
-            self.assertEqual(insts[index].operands, f"r{dst_index}, r{src_index}{bank_text}")
+            self.assertEqual(insts[index].reads, (reg_s(slot_index),))
+            self.assertEqual(insts[index].operands, f"r{dst_index}, s{slot_index}")
         self.assertEqual(insts[5].reads, (reg_sr(0xA0, name="tid.x", width=32),))
+        self.assertEqual(insts[6].writes, (reg_r(93),))
+        self.assertEqual(insts[6].operands, "r93, tid.x")
 
     def test_removed_get_sr_shapes_and_odd_mov_sources_stay_undecoded(self) -> None:
         for hex_str in (
@@ -516,45 +528,45 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(
             [(inst.mnemonic, len(inst.raw), inst.operands) for inst in insts],
             [
-                ("mov", 8, "r0l, r64l"),
-                ("mov", 8, "r1l, r64h"),
-                ("mov", 8, "r0h, r64l"),
-                ("mov", 8, "r0h, r64h"),
-                ("mov", 8, "r1h, r64h"),
+                ("mov", 8, "r0l, s0l"),
+                ("mov", 8, "r1l, s0h"),
+                ("mov", 8, "r0h, s0l"),
+                ("mov", 8, "r0h, s0h"),
+                ("mov", 8, "r1h, s0h"),
                 ("mov_imm32", 8, "r0h, 0x5678"),
                 ("mov_imm32", 8, "r73, 0x20"),
                 ("mov_imm32", 8, "r72l, 0x3e0"),
                 ("mov_imm32", 8, "r80, 0x2d2d2d2d"),
                 ("mov_imm32", 8, "r74h, 0x5678"),
-                ("mov_imm32", 10, "r70, 0x32323232, bank=1"),
+                ("mov_imm32", 10, "s70, 0x32323232"),
                 ("stop", 4, ""),
             ],
         )
         self.assertEqual(insts[0].writes, (reg_r(0, width=16, half="l"),))
-        self.assertEqual(insts[0].reads, (reg_r(64, width=16, half="l"),))
+        self.assertEqual(insts[0].reads, (reg_s(0, width=16, half="l"),))
         self.assertEqual(insts[1].writes, (reg_r(1, width=16, half="l"),))
-        self.assertEqual(insts[1].reads, (reg_r(64, width=16, half="h"),))
+        self.assertEqual(insts[1].reads, (reg_s(0, width=16, half="h"),))
         self.assertEqual(insts[2].writes, (reg_r(0, width=16, half="h"),))
-        self.assertEqual(insts[2].reads, (reg_r(64, width=16, half="l"),))
+        self.assertEqual(insts[2].reads, (reg_s(0, width=16, half="l"),))
         self.assertEqual(insts[4].writes, (reg_r(1, width=16, half="h"),))
-        self.assertEqual(insts[4].reads, (reg_r(64, width=16, half="h"),))
+        self.assertEqual(insts[4].reads, (reg_s(0, width=16, half="h"),))
         self.assertEqual(insts[5].writes, (reg_r(0, width=16, half="h"),))
         self.assertEqual(insts[6].writes, (reg_r(73),))
         self.assertEqual(insts[7].writes, (reg_r(72, width=16, half="l"),))
         self.assertEqual(insts[8].writes, (reg_r(80),))
         self.assertEqual(insts[9].writes, (reg_r(74, width=16, half="h"),))
-        self.assertEqual(insts[10].writes, (reg_r(70),))
+        self.assertEqual(insts[10].writes, (reg_s(70),))
         # get_sr must still win when byte-2 bit 20 is set and byte-3 bits 25-26 are 0b11.
         self.assertEqual(_decode_hex("24a414060e000000").instructions[0].mnemonic, "get_sr")
-        # 10-byte banked mov_imm32 across all 6 bank bits (bits 19-20 and 65-68; banks 2, 3, 4, 5, 9, 17, 33).
+        # 10-byte spill mov_imm32 across all 6 bank bits (bits 19-20 and 65-68; banks 2, 3, 4, 5, 9, 17, 33).
         bank_stream = (
-            "1cb313320c0899092060"  # mov_imm32 r65, 0x33333333, bank=2 (mov_imm32_bank_arr64)
-            "1cb31b320c0899092060"  # mov_imm32 r65, 0x33333333, bank=3 (mov_imm32_bank_arr128)
-            "2cb303320c0899092260"  # mov_imm32 r66, 0x33333333, bank=4 (bit 19=0 still r64+, arr192)
-            "1cb30b320c0899092260"  # mov_imm32 r65, 0x33333333, bank=5 (mov_imm32_bank_arr256)
-            "1cb30b320c0899092460"  # mov_imm32 r65, 0x33333333, bank=9 (mov_imm32_bank_arr512)
-            "1cb30b320c0899092860"  # mov_imm32 r65, 0x33333333, bank=17 (mov_imm32_bank_arr1024)
-            "1cb30b320c0899093060"  # mov_imm32 r65, 0x33333333, bank=33 (mov_imm32_bank_arr2048)
+            "1cb313320c0899092060"  # mov_imm32 s129, 0x33333333 (bank=2, slot=1, mov_imm32_bank_arr64)
+            "1cb31b320c0899092060"  # mov_imm32 s193, 0x33333333 (bank=3, slot=1, mov_imm32_bank_arr128)
+            "2cb303320c0899092260"  # mov_imm32 s258, 0x33333333 (bank=4, slot=2, arr192)
+            "1cb30b320c0899092260"  # mov_imm32 s321, 0x33333333 (bank=5, slot=1, mov_imm32_bank_arr256)
+            "1cb30b320c0899092460"  # mov_imm32 s577, 0x33333333 (bank=9, slot=1, mov_imm32_bank_arr512)
+            "1cb30b320c0899092860"  # mov_imm32 s1089, 0x33333333 (bank=17, slot=1, mov_imm32_bank_arr1024)
+            "1cb30b320c0899093060"  # mov_imm32 s2113, 0x33333333 (bank=33, slot=1, mov_imm32_bank_arr2048)
             "0e000000"
         )
         bank_res = _decode_hex(bank_stream)
@@ -562,16 +574,16 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(
             [inst.operands for inst in bank_res.instructions[:7]],
             [
-                "r65, 0x33333333, bank=2",
-                "r65, 0x33333333, bank=3",
-                "r66, 0x33333333, bank=4",
-                "r65, 0x33333333, bank=5",
-                "r65, 0x33333333, bank=9",
-                "r65, 0x33333333, bank=17",
-                "r65, 0x33333333, bank=33",
+                "s129, 0x33333333",
+                "s193, 0x33333333",
+                "s258, 0x33333333",
+                "s321, 0x33333333",
+                "s577, 0x33333333",
+                "s1089, 0x33333333",
+                "s2113, 0x33333333",
             ],
         )
-        self.assertEqual(bank_res.instructions[2].writes, (reg_r(66),))
+        self.assertEqual(bank_res.instructions[2].writes, (reg_s(258),))
         # Bit 20 is rejected on the 8-byte mov_imm32 form.
         self.assertIsNone(G15S_ISA.match(bytes.fromhex("9ca01a0000000000"), 0))
 
@@ -592,18 +604,18 @@ class G15sIsaTests(unittest.TestCase):
         res = _decode_hex(stream)
         self.assertEqual(res.unknown_bytes, 0)
         insts = res.instructions
-        self.assertEqual(insts[0].operands, "add r80, val=r95, base=u0:u1, idx=imm(0x4)")
+        self.assertEqual(insts[0].operands, "add s16, val=r95, base=u0:u1, idx=imm(0x4)")
         self.assertEqual(insts[0].reads, (reg_r(95), reg_u(0, width=64)))
-        self.assertEqual(insts[0].writes, (reg_r(80),))
+        self.assertEqual(insts[0].writes, (reg_s(16),))
         self.assertEqual(insts[0].immediates, (Immediate(value=4, width=21),))
         assert insts[0].sync is not None
         self.assertEqual(insts[0].sync.producer_slot, 1)
-        self.assertEqual(insts[1].operands, "add r101, val=r2, base=u0:u1, idx=imm(0x0), bank=1")
+        self.assertEqual(insts[1].operands, "add s101, val=r2, base=u0:u1, idx=imm(0x0)")
         self.assertEqual(insts[1].reads[0], reg_r(2))
-        self.assertEqual(insts[1].writes, (reg_r(101),))
+        self.assertEqual(insts[1].writes, (reg_s(101),))
         self.assertEqual(insts[2].reads, (reg_r(3), reg_u(0, width=64), reg_r(5)))
         self.assertEqual(insts[2].immediates, ())
-        self.assertEqual(insts[3].operands, "add r64, val=r2, base=u0:u1, idx=r3")
+        self.assertEqual(insts[3].operands, "add s0, val=r2, base=u0:u1, idx=r3")
         self.assertEqual(insts[3].reads, (reg_r(2), reg_u(0, width=64), reg_r(3)))
         self.assertEqual(insts[4].subop, "cas")
         self.assertEqual(insts[4].reads, (reg_r(0, count=2), reg_u(0, width=64), reg_r(2)))
@@ -615,7 +627,7 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[7].subop, "add")
         self.assertEqual(insts[7].reads, (reg_r(3), reg_u(0, width=64)))
         self.assertEqual(insts[7].immediates, (Immediate(value=0x13880, width=21),))
-        self.assertEqual(insts[7].operands, "add r64, val=r3, base=u0:u1, idx=imm(0x13880)")
+        self.assertEqual(insts[7].operands, "add s0, val=r3, base=u0:u1, idx=imm(0x13880)")
         self.assertEqual(insts[8].subop, "add")
         self.assertEqual(insts[8].reads, (reg_r(0), reg_u(0, width=64)))
         self.assertIn("ctrl=", insts[8].operands)
@@ -650,24 +662,24 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(
             [inst.operands for inst in insts[:18]],
             [
-                "add r65, val=r5, base=u0:u1, idx=r1, bank=4",
-                "add r65, val=r5, base=u0:u1, idx=r1, bank=16",
-                "add r65, val=r5, base=u0:u1, idx=r1, bank=32",
-                "add r65, val=r5, base=u0:u1, idx=r1, bank=64",
-                "add r64, val=r0, base=u2:u3, idx=r1",
-                "add r64, val=r0, base=u6:u7, idx=r1",
-                "add r64, val=r8, base=r2:r3, idx=r4, off=0x4",
-                "add r64, val=r3, base=u0:u1, idx=u8",
-                "add r64, val=r3, base=u0:u1, idx=u6",
-                "add r64, val=r0, base=u0:u1, idx=r2l",
-                "add r64, val=r3, base=u0:u1, idx=r2h",
-                "add r64, val=r3, base=u0:u1, idx=imm(0xfffc)",
-                "add r64, val=r3, base=u0:u1, idx=imm(0x10000)",
-                "add r64, val=r3, base=u0:u1, idx=imm(0x10004)",
-                "add r64, val=r3, base=u0:u1, idx=imm(0x13884)",
-                "add r64, val=r3, base=u0:u1, idx=imm(0x80000)",
-                "sub r64, val=r3, base=u0:u1, idx=imm(0x13880)",
-                "xchg r64, val=r0, base=u0:u1, idx=imm(0x13880)",
+                "add s257, val=r5, base=u0:u1, idx=r1",
+                "add s1025, val=r5, base=u0:u1, idx=r1",
+                "add s2049, val=r5, base=u0:u1, idx=r1",
+                "add s4097, val=r5, base=u0:u1, idx=r1",
+                "add s0, val=r0, base=u2:u3, idx=r1",
+                "add s0, val=r0, base=u6:u7, idx=r1",
+                "add s0, val=r8, base=r2:r3, idx=r4, off=0x4",
+                "add s0, val=r3, base=u0:u1, idx=u8",
+                "add s0, val=r3, base=u0:u1, idx=u6",
+                "add s0, val=r0, base=u0:u1, idx=r2l",
+                "add s0, val=r3, base=u0:u1, idx=r2h",
+                "add s0, val=r3, base=u0:u1, idx=imm(0xfffc)",
+                "add s0, val=r3, base=u0:u1, idx=imm(0x10000)",
+                "add s0, val=r3, base=u0:u1, idx=imm(0x10004)",
+                "add s0, val=r3, base=u0:u1, idx=imm(0x13884)",
+                "add s0, val=r3, base=u0:u1, idx=imm(0x80000)",
+                "sub s0, val=r3, base=u0:u1, idx=imm(0x13880)",
+                "xchg s0, val=r0, base=u0:u1, idx=imm(0x13880)",
             ],
         )
         self.assertEqual(insts[6].reads, (reg_r(8), reg_r(2, width=64), reg_r(4)))
@@ -702,20 +714,23 @@ class G15sIsaTests(unittest.TestCase):
             self.assertEqual(sync.wait_slots, expected_slots[index])
             self.assertEqual(sync.wait_mask, 1 << expected_slots[index][0])
         assert insts[4].sync is not None
-        self.assertEqual(insts[4].sync.unverified_bits, (1 << 60) | (1 << 19))
+        # Bit 60 is now decoded as r64+ dst (r94, s5), leaving only bit 19 as an unverified hint.
+        self.assertEqual(insts[4].writes, (reg_r(94),))
+        self.assertEqual(insts[4].reads, (reg_s(5),))
+        self.assertEqual(insts[4].sync.unverified_bits, 1 << 19)
         for index in (6, 7):
             sync = insts[index].sync
             assert sync is not None
             self.assertEqual(sync.wait_slots, ())
 
     def test_mov_gpr_16bit_byte3_zero(self) -> None:
-        # Byte-3 & 7 == 0 16-bit GPR mov forms from probes.mpp_large (mm64x128_sg4_f32 on g15s
+        # Byte-3 & 7 == 0 16-bit spill-load mov forms from probes.mpp_large (mm64x128_sg4_f32 on g15s
         # and mm128x64_sg4_f32 on g16g).
         stream = (
-            "04800400"  # mov r0h, r64l (4B, bit 18 = dst.half)
-            "848c1820"  # mov r8l, r70l (4B)
-            "44800800"  # mov r4l, r64l (4B)
-            "0480152000000010"  # mov r0h, r64l (8B, bit 18 = dst.half, hint bit 60)
+            "04800400"  # mov r0h, s0l (4B, bit 18 = dst.half)
+            "848c1820"  # mov r8l, s6l (4B)
+            "44800800"  # mov r4l, s0l (4B)
+            "0480152000000010"  # mov r64h, s0l (8B, bit 18 = dst.half, bit 60 = +64 dst)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -724,28 +739,28 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(
             [(inst.mnemonic, len(inst.raw), inst.operands) for inst in insts],
             [
-                ("mov", 4, "r0h, r64l"),
-                ("mov", 4, "r8l, r70l"),
-                ("mov", 4, "r4l, r64l"),
-                ("mov", 8, "r0h, r64l"),
+                ("mov", 4, "r0h, s0l"),
+                ("mov", 4, "r8l, s6l"),
+                ("mov", 4, "r4l, s0l"),
+                ("mov", 8, "r64h, s0l"),
                 ("stop", 4, ""),
             ],
         )
         assert insts[3].sync is not None
-        self.assertEqual(insts[3].sync.unverified_bits, 1 << 60)
+        self.assertEqual(insts[3].sync.unverified_bits, 0)
 
     def test_mov_gpr_result_and_release_slots(self) -> None:
         # probes.atomics mov_slot_chain_a7 and mov_local_on: bits 29-31 + 1 = result slot,
-        # bits 20/25/26 (bit 20 lowest) + 1 = release slot, 6 = none, bits 33-36 = register bank.
+        # bits 20/25/26 (bit 20 lowest) + 1 = release slot, 6 = none, bits 33-36 = spill bank.
         stream = (
-            "6c80190500200000"  # mov r6, r64: result 1, release 6, waits on slot 1
-            "4c80194500800000"  # mov r4, r64: result 3, release 6, waits on slot 3
-            "2c8009a500000040"  # mov r2, r64: result 6, release 5, waits on slot 5
-            "0c80094300800000"  # mov r0, r64: result 3, release 3
-            "0c8009a700200000"  # mov r0, r64: result 6, no release slot (atomic_idx_reg)
-            "3c82190502200000"  # mov r3, r65, bank=1 (mov_local_on)
-            "3c80192104200000"  # mov r3, r64, bank=2 (atomic_bank_hp127)
-            "3cfe19a506200000"  # mov r3, r127, bank=3 (atomic_bank_hp254)
+            "6c80190500200000"  # mov r6, s0: result 1, release 6, waits on slot 1
+            "4c80194500800000"  # mov r4, s0: result 3, release 6, waits on slot 3
+            "2c8009a500000040"  # mov r2, s0: result 6, release 5, waits on slot 5
+            "0c80094300800000"  # mov r0, s0: result 3, release 3
+            "0c8009a700200000"  # mov r0, s0: result 6, no release slot (atomic_idx_reg)
+            "3c82190502200000"  # mov r3, s65 (bank=1, slot=1, mov_local_on)
+            "3c80192104200000"  # mov r3, s128 (bank=2, slot=0, atomic_bank_hp127)
+            "3cfe19a506200000"  # mov r3, s255 (bank=3, slot=63, atomic_bank_hp254)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -757,32 +772,26 @@ class G15sIsaTests(unittest.TestCase):
             self.assertTrue(sync.is_async_producer)
             self.assertEqual(sync.async_domain, "move")
             self.assertEqual((sync.producer_slot, sync.release_slot, sync.wait_slots), expected[index])
-        self.assertEqual(res.instructions[0].operands, "r6, r64")
+        self.assertEqual(res.instructions[0].operands, "r6, s0")
         self.assertEqual(
             [inst.operands for inst in res.instructions[5:8]],
-            ["r3, r65, bank=1", "r3, r64, bank=2", "r3, r127, bank=3"],
+            ["r3, s65", "r3, s128", "r3, s255"],
         )
-        data = bytes.fromhex(stream)
-        banks = []
-        for inst in res.instructions[:8]:
-            matched = G15S_ISA.match(data, inst.offset)
-            assert matched is not None
-            decoded = matched[0].decode_operands(data, inst.offset)
-            for label, operand in decoded.fields:
-                if label == "bank":
-                    banks.append(operand.value)
-        self.assertEqual(banks, [0, 0, 0, 0, 0, 1, 2, 3])
+        self.assertEqual(
+            [inst.reads for inst in res.instructions[5:8]],
+            [(reg_s(65),), (reg_s(128),), (reg_s(255),)],
+        )
         # Verified high banks across bits 33-36, 42-43, and 48 (probes.atomics atomic_bank_arr*).
         hi_bank_res = _decode_hex(
-            "1c8209a108200000"  # bank 4 (arr256)
-            "1c8209a100240000"  # bank 16, bit 42 (arr1024)
-            "1c8209a100280000"  # bank 32, bit 43 (arr2048)
-            "1c8209a100200100"  # bank 64, bit 48 (arr4096)
+            "1c8209a108200000"  # bank 4, slot 1 -> s257 (arr256)
+            "1c8209a100240000"  # bank 16, slot 1 -> s1025 (arr1024)
+            "1c8209a100280000"  # bank 32, slot 1 -> s2049 (arr2048)
+            "1c8209a100200100"  # bank 64, slot 1 -> s4097 (arr4096)
             "0e000000"
         )
         self.assertEqual(
             [inst.operands for inst in hi_bank_res.instructions[:4]],
-            ["r1, r65, bank=4", "r1, r65, bank=16", "r1, r65, bank=32", "r1, r65, bank=64"],
+            ["r1, s257", "r1, s1025", "r1, s2049", "r1, s4097"],
         )
 
     def test_mov_gpr_rejects_never_observed_bits(self) -> None:
@@ -830,62 +839,79 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(waits, [(1,), (2,), (3,), (4,), (5,), (6,), (1,), (6,), (), (6,), (1,), (2,)])
 
     def test_atomic_return_register_zeroing_forms(self) -> None:
-        # probes.atomics: 32-bit zero-form mov bit 25 and register constant-zero bitop bit 37
-        # target r(N+64); constant-zero bitop omits dummy source reads.
+        # probes.atomics, probes.high_regs, probes.mpp_large: 4B mov bit 25 and 10B bitop bit 37
+        # redirect dst to per-thread spill slots sN across all LUTs; non-spill bitop bit 44 adds +64 GPRs.
         stream = (
-            "4b000002"  # mov r68, 0x0 (atomic_ret_hp92)
-            "0b000600200000140000"  # bitop lut0x0 r64 (atomic_val_lane_x keeps r0 intact)
-            "5b008600201000000000"  # bitop lut0x0 r101 (atomic_ret_hp100)
-            "ab004600001000000000"  # bitop lut0x0 r26 without bit 37 (mm128x64_sg4_f32)
-            "4b830700220000100000"  # bitop lut0xc r4, r1 with bit 37 keeps its plain dst
-            "43000002"  # synthetic: 16-bit zero-form mov with bit 25 keeps plain dst
-            "03000600200000000000"  # synthetic: 16-bit lut0x0 with bit 37 keeps plain dst
-            "0b000600300000000000"  # synthetic: imm-flagged lut0x0 with bit 37 keeps plain dst
+            "4b000002"  # mov s4, 0x0 (atomic_ret_hp92)
+            "0b000600200000140000"  # bitop lut0x0 s0 (atomic_val_lane_x keeps r0 intact)
+            "5b008600201000000000"  # bitop lut0x0 s101 (atomic_ret_hp100: bank=1, slot=37)
+            "ab004600001000000000"  # bitop lut0x0 r90 without bit 37 (bit 44 = +64 GPR dst, mm128x64_sg4_f32)
+            "4b830700220000100000"  # bitop lut0xc s4, r1 (bit 37 = spill dst)
+            "5b131e05223d00140000"  # bitop xor s69, r73, r66 (mov_imm32_b19_r80_r95: bit 37 + bank 1 + b40/b42)
+            "4b014f83302200000000"  # bitop and s20, r0, 0x3 (mm128x64_sg4_f16: bit 37 = spill dst)
+            "1b0401c2"  # mov s1, r2 (mov_gpr_hi: 4B copy bit 25 = spill dst, wait slot 6)
+            "cb260912"  # mov s12, r83 (mm128x64_sg4_f16: 4B copy bit 25 = spill dst, bit 28 = +64 src)
+            "73080922"  # mov s7l, r4l (mm128x64_sg4_f32: 16-bit 4B spill copy, wait slot 1)
+            "13020901"  # mov r1h, r1l (mov_imm32_b18_lo: 16-bit bit 24 = dst.half)
+            "cb80c110"  # mov r60, r64 (mov_imm32_b19_store: bit 15 hint, bit 28 = +64 src)
             "0e000000"
         )
         res = _decode_hex(stream)
         self.assertEqual(res.unknown_bytes, 0)
-        writes = []
-        for inst in res.instructions[:8]:
-            writes.append(inst.writes)
         self.assertEqual(
-            writes,
+            [inst.writes for inst in res.instructions[:12]],
             [
-                (reg_r(68),),
-                (reg_r(64),),
-                (reg_r(101),),
-                (reg_r(26),),
-                (reg_r(4),),
-                (reg_r(4, width=16, half="l"),),
-                (reg_r(0, width=16, half="l"),),
-                (reg_r(0),),
+                (reg_s(4),),
+                (reg_s(0),),
+                (reg_s(101),),
+                (reg_r(90),),
+                (reg_s(4),),
+                (reg_s(69),),
+                (reg_s(20),),
+                (reg_s(1),),
+                (reg_s(12),),
+                (reg_s(7, width=16, half="l"),),
+                (reg_r(1, width=16, half="h"),),
+                (reg_r(60),),
             ],
         )
-        self.assertEqual(res.instructions[0].operands, "r68, 0x0")
-        self.assertEqual(res.instructions[1].operands, "lut0x0 r64")
+        self.assertEqual(res.instructions[0].operands, "s4, 0x0")
+        self.assertEqual(res.instructions[1].operands, "lut0x0 s0")
         self.assertEqual(res.instructions[1].reads, ())
-        self.assertEqual(res.instructions[2].operands, "lut0x0 r101, bank=1")
-        self.assertEqual(res.instructions[3].operands, "lut0x0 r26")
+        self.assertEqual(res.instructions[2].operands, "lut0x0 s101")
+        self.assertEqual(res.instructions[3].operands, "lut0x0 r90")
         self.assertEqual(res.instructions[3].reads, ())
-        # Verified 7-bit bank field on bitop lut0x0 with bit 37 (bits 44, 50-53, 67-68).
+        self.assertEqual(res.instructions[5].operands, "xor s69, r73, r66")
+        self.assertEqual(res.instructions[5].reads, (reg_r(73), reg_r(66)))
+        self.assertEqual(res.instructions[6].operands, "and s20, r0, 0x3")
+        self.assertEqual(res.instructions[7].operands, "s1, r2")
+        self.assertEqual(res.instructions[7].reads, (reg_r(2),))
+        assert res.instructions[7].sync is not None
+        self.assertEqual(res.instructions[7].sync.wait_slots, (6,))
+        self.assertEqual(res.instructions[8].operands, "s12, r83")
+        self.assertEqual(res.instructions[8].reads, (reg_r(83),))
+        self.assertEqual(res.instructions[9].operands, "s7l, r4l")
+        self.assertEqual(res.instructions[10].operands, "r1h, r1l")
+        self.assertEqual(res.instructions[11].operands, "r60, r64")
+        # Verified 7-bit bank field on bitop with bit 37 (bits 44, 50-53, 67-68).
         lut_banks = _decode_hex(
-            "0b000600200004000000"  # lut0x0 r64, bank=2 (atomic_bank_hp127)
-            "fb00c600201004000000"  # lut0x0 r127, bank=3 (atomic_bank_hp254)
-            "1b000600200008000000"  # lut0x0 r65, bank=4 (atomic_bank_arr256)
-            "1b000600200020000000"  # lut0x0 r65, bank=16 (atomic_bank_arr1024)
-            "1b000600200000000800"  # lut0x0 r65, bank=32 (atomic_bank_arr2048)
-            "1b000600200000001000"  # lut0x0 r65, bank=64 (atomic_bank_arr4096)
+            "0b000600200004000000"  # lut0x0 s128 (bank=2, slot=0, atomic_bank_hp127)
+            "fb00c600201004000000"  # lut0x0 s255 (bank=3, slot=63, atomic_bank_hp254)
+            "1b000600200008000000"  # lut0x0 s257 (bank=4, slot=1, atomic_bank_arr256)
+            "1b000600200020000000"  # lut0x0 s1025 (bank=16, slot=1, atomic_bank_arr1024)
+            "1b000600200000000800"  # lut0x0 s2049 (bank=32, slot=1, atomic_bank_arr2048)
+            "1b000600200000001000"  # lut0x0 s4097 (bank=64, slot=1, atomic_bank_arr4096)
             "0e000000"
         )
         self.assertEqual(
             [inst.operands for inst in lut_banks.instructions[:6]],
             [
-                "lut0x0 r64, bank=2",
-                "lut0x0 r127, bank=3",
-                "lut0x0 r65, bank=4",
-                "lut0x0 r65, bank=16",
-                "lut0x0 r65, bank=32",
-                "lut0x0 r65, bank=64",
+                "lut0x0 s128",
+                "lut0x0 s255",
+                "lut0x0 s257",
+                "lut0x0 s1025",
+                "lut0x0 s2049",
+                "lut0x0 s4097",
             ],
         )
 

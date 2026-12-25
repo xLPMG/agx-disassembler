@@ -169,10 +169,10 @@ class _InFlightState:
     crossed_back_edges: Tuple[Tuple[int, int], ...]
 
 
-def _format_half_slot(slot: int) -> str:
+def _format_half_slot(file: str, slot: int) -> str:
     reg = slot >> 1
     suffix = "h" if (slot & 1) != 0 else "l"
-    return f"r{reg}{suffix}"
+    return f"{file}{reg}{suffix}"
 
 
 def _classify_severity(
@@ -329,11 +329,11 @@ def _transfer_block(
             barrier_count += 1
 
         if record_outputs:
-            slots_by_prod: Dict[int, List[int]] = {}
+            slots_by_prod: Dict[int, List[Tuple[str, int]]] = {}
             for edge in df.defs_for(inst.offset):
                 if edge.def_offset not in slots_by_prod:
                     slots_by_prod[edge.def_offset] = []
-                slots_by_prod[edge.def_offset].append(edge.half_slot)
+                slots_by_prod[edge.def_offset].append((edge.file, edge.half_slot))
 
             for prod_off in sorted(slots_by_prod):
                 if prod_off not in state or prod_off not in inst_by_offset:
@@ -350,7 +350,8 @@ def _transfer_block(
                     wait_off = None
                 explicit_wait = wait_off is not None
                 reg_labels = tuple(
-                    _format_half_slot(slot) for slot in sorted(set(slots_by_prod[prod_off]))
+                    _format_half_slot(reg_file, slot)
+                    for reg_file, slot in sorted(set(slots_by_prod[prod_off]))
                 )
                 cross_block = entry.producer_block != block_start
                 loop_carried = False

@@ -18,12 +18,12 @@ This section summarizes the machine model that the decoder assumes. The tables a
 |---|---|---|
 | `r` | `rN` 32-bit, `rNl`/`rNh` 16-bit halves, `rN:rN+1` 64-bit pair, `rA..rB` range | general-purpose registers (GPRs) |
 | `u` | as `r`, with prefix `u` | uniform registers |
+| `s` | `sN` 32-bit, `sNl`/`sNh` 16-bit halves | statically addressed per-thread spill/local slots (disjoint from GPRs) |
 | `sr` | symbolic name or `sr0xNN` | special registers, read by [`get_sr`](#rule-4); no 16-bit halves |
 
-- The `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots (`rNl` = slot 2N, `rNh` = slot 2N+1). Dataflow and liveness analyses track each half slot.
-- Kernel metadata reports the number of registers that a kernel allocates (`gpr_count` and `uniform_reg_count`; see [Per-kernel metadata](#per-kernel-metadata)). Architectural register-file sizes are *unverified*; each rule's field table shows which register numbers its encoding can address.
-- Observed compiler convention: [`device_atomic`](#rule-13) returns the old value in `r(N+64)`, which compilers zero before the atomic.
-- Kernels with spill space address registers above r127 in 64-register banks, where window register `r(64 + n)` with bank `b` is hardware register `r(64 * (b + 1) + n)`: the 8-byte GPR [`mov`](#rule-5) encodes a 7-bit bank in bits 33-36, 42-43, and 48; the 10-byte [`mov_imm32`](#rule-7) encodes a 6-bit bank in bits 19-20 and 65-68; [`device_atomic`](#rule-13) encodes a 10-bit return-register bank in bits 30-39; and 32-bit [`bitop`](#rule-32) `lut0x0` with bit 37 encodes a 7-bit bank in bits 44, 50-53, and 67-68. The decoder keeps banked registers in r64..r127 window numbering and prints `bank=b` when `b` is non-zero, because other writers of banked registers carry no decoded bank.
+- The `r` and `u` registers are 32 bits wide and are addressed in 16-bit half slots (`rNl` = slot 2N, `rNh` = slot 2N+1). Liveness and register-pressure analyses track each GPR half slot; reaching-definition chains track `r` and `s` half slots in disjoint namespaces.
+- Kernel metadata reports the hardware GPR allocation (`gpr_count`), uniform register allocation (`uniform_reg_count`), and per-thread spill allocation (`spill_bytes`; see [Per-kernel metadata](#per-kernel-metadata)). Architectural upper bounds are *unverified*; each rule's field table shows which register or slot numbers its encoding can address.
+- Statically addressed per-thread spill/local slots (`s0`, `s1`, ...) occupy a storage space disjoint from hardware GPRs (`r0..r95`, bounded by `gpr_count`), sized in 32-bit words by `spill_bytes // 4`. In `probes.atomics:atomic_ret_hp92` (`gpr_count=96`, `spill_bytes=32`), real GPRs `r64..r92` remain live across spills and [`device_atomic`](#rule-13) return writes to `s0..s5`, while `probes.atomics:atomic_bank_arr4096` (`gpr_count=23`, `spill_bytes=16400`) addresses slots up to `s4097` using 64-word banks: [`mov`](#rule-5) (rules 5 and 6) reads `s(64 * bank + slot)` asynchronously into a GPR with a 7-bit bank in bits 33-36, 42-43, and 48; 4-byte [`mov`](#rule-5) writes `s0..s63` when bit 25 is set; 10-byte [`mov_imm32`](#rule-7) writes `s(64 * bank + slot)` with a 6-bit bank in bits 19-20 and 65-68; 10-byte [`bitop`](#rule-32) writes `s(64 * bank + slot)` when bit 37 is set with a 7-bit bank in bits 44, 50-53, and 67-68; and [`device_atomic`](#rule-13) returns the previous value into `s(64 * bank + slot)` with a 10-bit bank in bits 30-39 (zeroed beforehand by the compiler).
 
 ### Special registers
 
@@ -189,7 +189,7 @@ The index lists every rule in matching order with its kind, length, prefix mask 
 | 7 | [`mov_imm32`](#rule-7) ⚠ | alu | var | `078002` / `048002` | 960 | 52 |  |
 | 8 | [`mov_imm8`](#rule-8) | alu | 2 | `0780` / `0400` | 63 | 21 |  |
 | 9 | [`zext_u16`](#rule-9) | alu | 4 | `0fff9fff` / `03000001` | 59 | 34 |  |
-| 10 | [`mov`](#rule-10) ⚠ | alu | 4 | `070006` / `030000` | 1942 | 99 |  |
+| 10 | [`mov`](#rule-10) | alu | 4 | `070006` / `030000` | 1942 | 99 |  |
 | 11 | [`bitop4_and`](#rule-11) | alu | 4 | `070006` / `030002` | 11 | 6 | and, bitop0x1a, xor |
 | 12 | [`bitop4_or`](#rule-12) | alu | 4 | `070006` / `030004` | 4 | 3 | bitop0x3c, or |
 | 13 | [`device_atomic`](#rule-13) ⚠ | mem | 14 | `ff03` / `6701` | 144 | 81 | add, and, cas, fadd, or, smax, smin, sub, umax, umin, xchg, xor |
@@ -211,7 +211,7 @@ The index lists every rule in matching order with its kind, length, prefix mask 
 | 29 | [`simd_shuffle`](#rule-29) | alu | 10 | `7f` / `47` | 73 | 34 |  |
 | 30 | [`simd_reduce`](#rule-30) | alu | 8 | `7f` / `3f` | 118 | 33 |  |
 | 31 | [`sfu`](#rule-31) | alu | 10 | `7f` / `2f` | 26 | 7 | ceil, exp2, floor, log2, rcp, rint, rsqrt, sin\_pt, trunc |
-| 32 | [`bitop`](#rule-32) ⚠ | alu | 10 | `070006` / `030006` | 3666 | 135 | and, lut0x0, lut0x4, lut0xc, not, or, xor |
+| 32 | [`bitop`](#rule-32) | alu | 10 | `070006` / `030006` | 3666 | 135 | and, lut0x0, lut0x4, lut0xc, not, or, xor |
 | 33 | [`icmp`](#rule-33) | alu | var | `0f` / `0a` | 254 | 137 | feq, fgt, flt, fne, fnge, fnle, ieq, sgt, slt, ugt, ult |
 | 34 | [`icmpsel`](#rule-34) | alu | var | `07` / `02` | 792 | 54 | cmpsel.0x0, cmpsel.0x1, cmpsel.0x6, cmpsel.0x7, max, min |
 | 35 | [`jmp_exec_any`](#rule-35) | branch | 10 | `ffffcf000000000000ff` / `0f004400000000000000` | 66 | 46 |  |
@@ -293,14 +293,14 @@ Fields:
   | 32..36 | — |
   | 37..40 | `sync.raw` |
   | 41..59 | — |
-  | 60 | `sync.raw` |
+  | 60 | `dst[7]` |
   | 61..63 | — |
 
 Examples:
 
 ```text
 1ca01006                 get_sr r1, tid.x                                         # probes.atomics:atomic_b64_dead
-dca0510600000010         get_sr r29, tid.x                                        # probes.atomics:atomic_noret_hp96
+dca0510600000010         get_sr r93, tid.x                                        # probes.atomics:atomic_noret_hp96
 0ca01006                 get_sr r0, tid.x                                         # probes.atomics:atomic_bank_arr1024
 44951006                 get_sr r4l, active_thread_index_in_simdgroup             # probes.atomics:atomic_bank_hp127
 ```
@@ -311,15 +311,16 @@ Provenance:
 - probes.control\_flow
 - probes.mma
 - probes.high\_regs (get\_sr\_lo vs get\_sr\_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd)
+- probes.atomics (atomic\_ret\_hp92, atomic\_noret\_hp96, atomic\_wait\_hp90\_a4: bit 60 on the 8-byte form selects r64+ dst, consumed as r93 by the following imad)
 - result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers of the destination wait on (probes.basic sr\_slots\_1\_6: slots 1-6 are waited on by iadd bit 12 and device\_store bits 12-17; sr\_all6\_slots: icmpsel byte-7 bits 61-63 wait on slots 5 and 6; sr\_lane\_id, sr\_sg\_id, sr\_tgit\_x: zext\_u16 zeroes only the high half so the following device\_store waits on bit 12 for slot 1; sr\_icmp\_6b and probes.atomics tg\_atomic\_u32: 6-byte icmp byte-5 bits 45-47 wait on slot 1; probes.atomics atomic\_ret\_hp92, atomic\_wait\_hp\*: 10-byte icmp byte-7 bits 61-63 wait on slots 1-5)
 - result fields 6-7 never occur, so the rule rejects them
-- bits 37-40 and 60 of the 8-byte tail are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)
+- bits 37-40 of the 8-byte tail are compiler hints with unverified function
 
 <a id="rule-5"></a>
 
 #### 5. `mov`
 
-Copies a 32-bit general-purpose register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose register, using scoreboard slots for asynchronous synchronization.
+Asynchronously loads a 32-bit per-thread spill/local slot s(64 \* bank + slot) into a general-purpose register (r0 through r95), using scoreboard slots for synchronization.
 
 - **Kind:** alu
 - **Length:** variable (`_mov_gpr_length`)
@@ -334,7 +335,7 @@ pattern ....1100  1......0  ..0..00.  ...00..1
 
 Fields:
 
-- `mov · 8 B · dst:r src:r bank:imm` (565 encodings, 48 flipped)
+- `mov · 8 B · dst:r src:s` (565 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -356,18 +357,18 @@ Fields:
   | 30 | `rule / sync` |
   | 31 | `sync / rule` |
   | 32 | `rule` |
-  | 33..36 | `bank[0..3]` |
+  | 33..36 | `src[7..10]` |
   | 37..40 | `sync.raw` |
   | 41 | `rule` |
-  | 42..43 | `bank[4..5]` |
+  | 42..43 | `src[11..12]` |
   | 44 | `rule` |
   | 45..47 | `sync` |
-  | 48 | `bank[6]` |
+  | 48 | `src[13]` |
   | 49..59 | `rule` |
-  | 60 | `sync.raw` |
+  | 60 | `dst[7]` |
   | 61..63 | `sync` |
 
-- `mov · 4 B · dst:r src:r` (387 encodings, 48 flipped)
+- `mov · 4 B · dst:r src:s` (387 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -391,31 +392,31 @@ Fields:
 Examples:
 
 ```text
-0c8009a700200000         mov r0, r64                                              # probes.atomics:atomic_b64_dead
-1c8210a5                 mov r1, r65                                              # probes.atomics:atomic_bank_hp127
-0c8019a500200000         mov r0, r64                                              # probes.atomics:atomic_b64_live
-1c8209a100240000         mov r1, r65, bank=16                                     # probes.atomics:atomic_bank_arr1024
+0c8009a700200000         mov r0, s0                                               # probes.atomics:atomic_b64_dead
+1c8210a5                 mov r1, s1                                               # probes.atomics:atomic_bank_hp127
+0c8019a500200000         mov r0, s0                                               # probes.atomics:atomic_b64_live
+1c8209a100240000         mov r1, s1025                                            # probes.atomics:atomic_bank_arr1024
 ```
 
 Provenance:
 
-- probes.mpp\_large (mm128x64\_sg4\_f16: mma acc.f32 r71..r72 then 4c8e0901/5c900901 copy halves 0x8e/0x90 into r4:r5, the next mma's c; byte 1 = 8-bit GPR half index, byte 3 bit 0 set only with 32-bit dst, byte 3 & 7 == 6 is get\_sr)
-- probes.high\_regs (mov\_gpr\_hi: after the loop, imad accumulators r81/r84..r89 are copied into r5/r8/r10/r11/r13/r14/r16 for 7-bit-source imads; mov\_zero\_hi has no such copies)
-- probes.atomics (every device\_atomic old value is read back from its r(N+64) return register: r64 in dev\_atomic\_\*/atomic\_simple/atomic\_idx\_reg, r68/r69 in atomic\_ret\_hp92, r80 in atomic\_ret\_hp96, r101 in atomic\_ret\_hp100)
-- probes.metadata (buf\_with\_const\_u32, preamble\_const\_expr: constant\_program reads constant buffer pointers from r68:r69 and r70:r71)
-- odd byte-1 values never observed, so byte-1 bit 0 is fixed to 0
-- result slot: bits 29-31 plus one name the scoreboard slot that readers of the destination wait on (probes.atomics mov\_slot\_chain\_a2..a7: the xor that reads a copy with field 0..5 sets bit 45/46/47/61/62/63 for slot 1..6; mov\_slot\_icmp: icmp byte-7 bits 61-63 = 6 after field 5; probes.high\_regs mov\_gpr\_hi: imad bits 12-17 wait on slot 2..6 after field 1..5)
-- release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source waits on (probes.atomics mov\_slot\_chain\_a2..a7: the mov r64, 0x0 that follows a copy with field 0 waits on slot 1 with bits 29-31, and the lut0x0 r64 that follows a copy with field 1..5 sets bit 46/47/61/62/63 for slot 2..6), field 6 means no release slot (probes.atomics atomic\_idx\_reg and atomic\_op\_\*: the copy is followed only by a store of its destination), and field 7 is get\_sr
-- 8B forms wait on scoreboard slots (probes.atomics atomic\_wait\_hp\*: read-backs of a producer slot s = 1..3 set bit 44 + s (including s = 3 at bit 47 in atomic\_wait\_hp90\_a6), and s = 4..6 set bit 57 + s, and omit the wait bit after a wait instruction already drained the slot)
-- register bank: bits 33-36 (bank\[0..3\]), bits 42-43 (bank\[4..5\]), and bit 48 (bank\[6\]) select the 64-register bank above the r64..r127 window that byte 1 names, so the copy reads r(64 \* (bank + 1) + n) for window register r(64 + n), and the decoder keeps src in window numbering with bank as a separate field (probes.atomics: the device\_atomic and bitop lut0x0 that write the copied return register repeat the same bank across banks 0 through 64 in mov\_local\_off, mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, atomic\_bank\_arr256, atomic\_bank\_arr1024, atomic\_bank\_arr2048, and atomic\_bank\_arr4096)
-- bits 18, 21, 27, and 28, result fields 6-7, release field 7, and the 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them
-- bits 19, 37-40, and 60 are compiler hints with unverified function: both values of each bit occur with the same operand and slot linkage, bit 19 is set on most copies and clear on many copies at block entries (probes.mpp\_large), bits 37-39 = 3 or bit 40 mark copies at kernel or loop-body entry (probes.mpp\_large), and bit 60 occurs only with dst &lt; r32 in kernels that use r70+ (probes.atomics atomic\_\*\_hp\*, probes.mpp\_large)
+- probes.mpp\_large (mm128x64\_sg4\_f16: bitop lut0xc with bit 37 spills values to s3..s24 and mov reloads them into GPRs, with bit 60 on the 8-byte form selecting r64+ dst such as 4c8e090100400010/5c90090100000010 reloading s7/s8 into r68/r69 for the following mma acc.f32)
+- probes.high\_regs (mov\_gpr\_hi: reloads spilled values from s0..s100 into GPRs for the final imad chain; mov\_zero\_hi has no spill space and no such loads)
+- probes.atomics (every device\_atomic old value is read back from its sN return slot: s0 in dev\_atomic\_\*/atomic\_simple/atomic\_idx\_reg, s4/s5 in atomic\_ret\_hp92 while GPRs r64..r92 stay live untouched, s16 in atomic\_ret\_hp96, s101 in atomic\_ret\_hp100; bit 60 loads into r64+ as verified by atomic\_wait\_hp90\_a4 where cc86498500200010 writes r92 read by the following iadd)
+- probes.metadata (buf\_with\_const\_u32, preamble\_const\_expr: constant\_program reads constant buffer pointers from s4:s5 and s6:s7)
+- byte 1 has bit 7 set and names half-slot 0..127 inside the 64-word spill bank, odd byte-1 values never occur on 32-bit loads, and byte 3 & 7 == 6 with bit 20 set is get\_sr
+- result slot: bits 29-31 plus one name the scoreboard slot that readers of the destination wait on (probes.atomics mov\_slot\_chain\_a2..a7: the xor that reads a load with field 0..5 sets bit 45/46/47/61/62/63 for slot 1..6; mov\_slot\_icmp: icmp byte-7 bits 61-63 = 6 after field 5; probes.high\_regs mov\_gpr\_hi: imad bits 12-17 wait on slot 2..6 after field 1..5)
+- release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source slot waits on (probes.atomics mov\_slot\_chain\_a2..a7: mov s0, 0x0 after field 0 waits on slot 1 with bits 29-31, and bitop lut0x0 s0 after field 1..5 sets bit 46/47/61/62/63 for slot 2..6), field 6 means no release slot, and field 7 is get\_sr
+- 8-byte forms wait on scoreboard slots (probes.atomics atomic\_wait\_hp\*: read-backs of producer slot s = 1..3 set bit 44 + s, and s = 4..6 set bit 57 + s)
+- spill bank: bits 33-36 (bank\[0..3\]), bits 42-43 (bank\[4..5\]), and bit 48 (bank\[6\]) select the 64-word spill bank s(64 \* bank + slot), matching spill\_bytes // 4 across banks 0 through 64 in mov\_local\_off, mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, and atomic\_bank\_arr256..arr4096
+- bits 18, 21, 27, and 28, result fields 6-7, release field 7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them
+- bits 19 and 37-40 are compiler hints with unverified function
 
 <a id="rule-6"></a>
 
 #### 6. `mov`
 
-Copies a 16-bit general-purpose half-register from r64 or above (with optional 64-register bank selection in the 8-byte form) into a general-purpose half-register, using scoreboard slots for asynchronous synchronization.
+Asynchronously loads a 16-bit per-thread spill/local half-slot s(64 \* bank + slot)l/h into a general-purpose half-register, using scoreboard slots for synchronization.
 
 - **Kind:** alu
 - **Length:** variable (`_mov_gpr_length`)
@@ -430,7 +431,7 @@ pattern ....0100  1.......  ..0...0.  ...00..0
 
 Fields:
 
-- `mov · 8 B · dst:r src:r bank:imm` (10 encodings)
+- `mov · 8 B · dst:r src:s` (10 encodings)
 
   | bits | field |
   |---|---|
@@ -452,18 +453,18 @@ Fields:
   | 30 | `rule / sync` |
   | 31 | `sync / rule` |
   | 32 | `rule` |
-  | 33..36 | `bank[0..3]` |
+  | 33..36 | `src[7..10]` |
   | 37..40 | `sync.raw` |
   | 41 | `rule` |
-  | 42..43 | `bank[4..5]` |
+  | 42..43 | `src[11..12]` |
   | 44 | `rule` |
   | 45..47 | `sync` |
-  | 48 | `bank[6]` |
+  | 48 | `src[13]` |
   | 49..59 | `rule` |
-  | 60 | `sync.raw` |
+  | 60 | `dst[7]` |
   | 61..63 | `sync` |
 
-- `mov · 4 B · dst:r src:r` (7 encodings)
+- `mov · 4 B · dst:r src:s` (7 encodings)
 
   | bits | field |
   |---|---|
@@ -488,25 +489,25 @@ Fields:
 Examples:
 
 ```text
-04810da600200000         mov r0h, r64h                                            # probes.atomics:atomic_old_u16_hh
-54ba4004                 mov r21l, r93l                                           # probes.mpp_large:mm128x64_sg4_f32
-04800da600200000         mov r0h, r64l                                            # probes.atomics:atomic_old_u16_hl
-148109a600200000         mov r1l, r64h                                            # probes.atomics:atomic_old_u16_lh
+04810da600200000         mov r0h, s0h                                             # probes.atomics:atomic_old_u16_hh
+54ba4004                 mov r21l, s29l                                           # probes.mpp_large:mm128x64_sg4_f32
+04800da600200000         mov r0h, s0l                                             # probes.atomics:atomic_old_u16_hl
+148109a600200000         mov r1l, s0h                                             # probes.atomics:atomic_old_u16_lh
 ```
 
 Provenance:
 
-- probes.mpp\_large (mm128x64\_sg4\_f16/bf16: e4a455a2/e4a655a2 r30h; mm128x64\_sg4\_f32: 448e1862 r4l, 54ba4004 r21l; mm64x128\_sg4\_f32: 04800400 r0h, 848c1820 r8l, 44800800 r4l, b4a61522 r11h; mm128x64\_sg4\_f32 on applegpu\_g16g: 0480152000000010 r0h)
-- probes.atomics (atomic\_old\_u16\_ll/hh/lh/hl/pack\_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, r64l, 148109a6 r1l, r64h, 04800da6 r0h, r64l, 04810da6 r0h, r64h, 14810da6 r1h, r64h)
-- unified 16-bit GPR mov (byte 3 bit 0 clear, get\_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard fields of the 32-bit GPR mov: result slot bits 29-31 plus one (probes.atomics atomic\_old\_u16\_\*: field 5, and the device\_store that reads the 16-bit copy sets bit 17 for slot 6), release slot bits 20, 25, and 26 plus one (field 6, because r64 is never overwritten), the 8B wait tail, and the 7-bit register bank (bits 33-36, 42-43, and 48)
-- bits 21, 27, and 28, result fields 6-7, and the 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them
-- bits 19, 37-40, and 60 are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)
+- probes.mpp\_large (mm128x64\_sg4\_f16/bf16: e4a455a200000010 loads s18l into r94h via bit 60; mm128x64\_sg4\_f32: 448e1862 r4l, s7l and 54ba4004 r21l, s29l; mm64x128\_sg4\_f32: 04800400 r0h, s0l)
+- probes.atomics (atomic\_old\_u16\_ll/hh/lh/hl/pack\_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, s0l, 148109a6 r1l, s0h, 04800da6 r0h, s0l, 04810da6 r0h, s0h, 14810da6 r1h, s0h)
+- unified 16-bit spill-load mov (byte 3 bit 0 clear, get\_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard, r64+ bit 60, and 7-bit spill-bank fields of the 32-bit spill-load mov
+- bits 21, 27, and 28, result fields 6-7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them
+- bits 19 and 37-40 are compiler hints with unverified function
 
 <a id="rule-7"></a>
 
 #### 7. `mov_imm32`
 
-Loads a 32-bit immediate value into a 16-bit or 32-bit general-purpose register (with optional 64-register bank selection in the 10-byte form).
+Loads a 32-bit immediate value into a 16-bit or 32-bit general-purpose register (8-byte form) or a per-thread spill/local slot (10-byte form).
 
 - **Kind:** alu
 - **Length:** variable (`_mov_imm32_length`)
@@ -547,7 +548,7 @@ Fields:
   | 48..59 | `imm[13..24]` |
   | 60..63 | — |
 
-- `mov_imm32 · 10 B · dst:r imm:imm bank:imm` (98 encodings, 48 flipped)
+- `mov_imm32 · 10 B · dst:s imm:imm` (98 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -559,7 +560,7 @@ Fields:
   | 16 | `length / rule` |
   | 17 | `fixed` |
   | 18 | — |
-  | 19..20 | `bank[0..1]` |
+  | 19..20 | `dst[7..8]` |
   | 21 | — |
   | 22..23 | `dst[5..6]` |
   | 24 | — |
@@ -571,14 +572,14 @@ Fields:
   | 44..47 | — |
   | 48..59 | `imm[13..24]` |
   | 60..64 | — |
-  | 65..68 | `bank[2..5]` |
+  | 65..68 | `dst[9..12]` |
   | 69..79 | — |
 
 Examples:
 
 ```text
 3480020010000000         mov_imm32 r3l, 0x400                                     # probes.atomics:atomic_bank_arr1024
-6cb20b32080891012080     mov_imm32 r70, 0x32323232, bank=1                        # probes.high_regs:mov_imm32_b19_r80_r95
+6cb20b32080891012080     mov_imm32 s70, 0x32323232                                # probes.high_regs:mov_imm32_b19_r80_r95
 3480020000040000         mov_imm32 r3l, 0x800                                     # probes.atomics:atomic_bank_arr2048
 3480020004000000         mov_imm32 r3l, 0x100                                     # probes.atomics:atomic_bank_arr256
 ```
@@ -587,12 +588,11 @@ Provenance:
 
 - probes.basic (mov\_imm\_128..0x12345678, mov\_imm\_multi\_regs, mov\_imm\_f16\_multi, mov\_imm32\_high\_regs\_2, st\_f32\_\*)
 - probes.scoreboard (loop\_load\_compute)
-- probes.high\_regs (mov\_imm32\_lo vs mov\_imm32\_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd; mov\_imm32\_b18\_lo vs mov\_imm32\_b18\_hi/mov\_imm32\_b18\_flag: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h; mov\_imm32\_b19\_r73\_r78, mov\_imm32\_b19\_r80\_r95, mov\_imm32\_b19\_u16: bit 19 = dst\[7\] (+64) on the 8-byte form, verified by device\_store across r65..r95 with b22 = 0/1; b19 = 1 with b23 = 1 for r96..r127 not emitted by the compiler)
-- probes.mpp\_large (coop\_64x128\_sg4\_f16: 9ca00a0000000000 r73, 0x20 and 84e00a000e000000 r72l, 0x3e0; mm128x64\_sg4\_f16: fca04a0000000000 r95, 0x20 and aca00a0000000000 r74, 0x20; k0\_64x32\_sg4\_f16: 4481260000000000 r4h, 0x1)
-- probes.high\_regs mov\_imm32\_b19\_r80\_r95, mov\_imm32\_b19\_store, and mov\_imm32\_bank\_arr64..arr2048: bit 16 selects a 10-byte banked form whose destination lies in the r64..r127 window with a 6-bit register bank in bits 19-20 (bank\[0..1\]) and bits 65-68 (bank\[2..5\]), verified across banks 1, 2, 3, 4, 5, 9, 17, and 33 against the GPR mov that reads back the written register (and in mov\_imm32\_b19\_store a device\_store reads the destination immediately without a slot wait)
+- probes.high\_regs (mov\_imm32\_lo vs mov\_imm32\_hi: bit 23 = r32+ dst, consumed as r44/r45 by iadd; mov\_imm32\_b18\_lo vs mov\_imm32\_b18\_hi/mov\_imm32\_b18\_flag: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h; mov\_imm32\_b19\_r73\_r78, mov\_imm32\_b19\_r80\_r95, mov\_imm32\_b19\_u16: bit 19 = dst\[7\] (+64) on the 8-byte form writing hardware GPRs r64..r95, verified by device\_store and by coop\_64x128\_sg4\_f16 with spill\_bytes = 0)
+- probes.mpp\_large (coop\_64x128\_sg4\_f16: 9ca00a0000000000 r73, 0x20 and 84e00a000e000000 r72l, 0x3e0; mm128x64\_sg4\_f16: fca04a0000000000 r95, 0x20; k0\_64x32\_sg4\_f16: 4481260000000000 r4h, 0x1)
+- probes.high\_regs mov\_imm32\_b19\_r80\_r95, mov\_imm32\_b19\_store, and mov\_imm32\_bank\_arr64..arr2048: bit 16 selects a 10-byte form writing per-thread spill slot s(64 \* bank + slot) with a 6-bit bank in bits 19-20 (bank\[0..1\]) and bits 65-68 (bank\[2..5\]), verified across banks 1, 2, 3, 4, 5, 9, 17, and 33 against the spill-load mov that reads back the written slot
 - bit 20 never occurs on the 8-byte form, so the length check rejects it
 - the remaining 10-byte tail bits are unverified: bit 69 is always 1 (byte 8 & 0xe1 == 0x20), and bits 77-79 take values 0-5 across runs of consecutive 10-byte forms
-- byte-4 bits 37-39 = 3 at mov\_imm32\_b19\_r80\_r95 0846 match the GPR mov hint field and have unverified function
 
 <a id="rule-8"></a>
 
@@ -685,7 +685,7 @@ Provenance:
 
 #### 10. `mov`
 
-Zeroes a 16-bit or 32-bit general-purpose register (optionally waiting on a scoreboard slot or targeting an atomic return register) or copies from a general-purpose (r0 through r63) or uniform register.
+Zeroes a 16-bit or 32-bit general-purpose register or per-thread spill slot (s0 through s63), or copies from a general-purpose (r0 through r127) or uniform register, optionally waiting on a scoreboard slot.
 
 - **Kind:** alu
 - **Length:** 4 bytes
@@ -700,7 +700,56 @@ pattern .....011  ........  .....00.
 
 Fields:
 
-- `mov · 4 B · dst:r src:r` (357 encodings, 48 flipped)
+- `mov · 4 B · dst:r src:r` (545 encodings, 48 flipped)
+
+  | bits | field |
+  |---|---|
+  | 0..2 | `fixed` |
+  | 3 | `dst.width, src.width / dst.width, dst[0], src.width` |
+  | 4..7 | `dst[1..4]` |
+  | 8 | `src.width, src[0] / src[0]` |
+  | 9..14 | `src[1..6]` |
+  | 15 | — |
+  | 16 | `src.kind, ctrl.present / src.kind, ctrl.present, sync / src.kind` |
+  | 17..18 | `fixed` |
+  | 19 | — |
+  | 20 | `src.kind, ctrl.present / src.kind, ctrl.present, sync` |
+  | 21 | — |
+  | 22..23 | `dst[5..6]` |
+  | 24 | `— / dst[0]` |
+  | 25 | `dst.kind` |
+  | 26 | `src.kind, ctrl.present / src.kind, ctrl.present, sync` |
+  | 27 | `src.kind / src.kind, ctrl.present` |
+  | 28 | `src[7]` |
+  | 29..31 | `sync` |
+
+- `mov · 4 B · dst:r src:imm` (78 encodings, 48 flipped)
+
+  | bits | field |
+  |---|---|
+  | 0..2 | `fixed` |
+  | 3 | `dst.width, src.width / dst.width, dst[0], src.width` |
+  | 4..7 | `dst[1..4]` |
+  | 8 | `src.width, src[0], ctrl.present / src.width, src[0], ctrl.present, sync` |
+  | 9 | `src.width, src[1], ctrl.present / src.width, src[1], ctrl.present, sync` |
+  | 10 | `src.width, src[2], ctrl.present / src.width, src[2], ctrl.present, sync` |
+  | 11 | `src.width, src[3], ctrl.present / src.width, src[3], ctrl.present, sync` |
+  | 12 | `src.width, src[4], ctrl.present / src.width, src[4], ctrl.present, sync` |
+  | 13 | `src.width, src[5], ctrl.present / src.width, src[5], ctrl.present, sync` |
+  | 14 | `src.width, src[6], ctrl.present / src.width, src[6], ctrl.present, sync` |
+  | 15 | `src.width, src[7], ctrl.present / src.width, src[7], ctrl.present, sync` |
+  | 16 | `src.kind` |
+  | 17..18 | `fixed` |
+  | 19..20 | `src.width, ctrl.present / src.width, ctrl.present, sync` |
+  | 21 | — |
+  | 22 | `dst[5]` |
+  | 23 | `dst[6] / rule` |
+  | 24 | `— / dst[0] / rule` |
+  | 25 | `dst.kind` |
+  | 26..28 | `src.width, ctrl.present / src.width, ctrl.present, sync` |
+  | 29..31 | `sync` |
+
+- `mov · 4 B · dst:s src:r` (28 encodings)
 
   | bits | field |
   |---|---|
@@ -709,59 +758,43 @@ Fields:
   | 4..7 | `dst[1..4]` |
   | 8 | `src.width, src[0] / src[0]` |
   | 9..14 | `src[1..6]` |
-  | 15..16 | `src.kind, ctrl.present` |
+  | 15 | — |
+  | 16 | `src.kind, ctrl.present / src.kind, ctrl.present, sync / src.kind` |
   | 17..18 | `fixed` |
-  | 19..21 | — |
-  | 22..23 | `dst[5..6]` |
-  | 24..26 | `src.kind, ctrl.present` |
-  | 27 | `src.kind` |
-  | 28..31 | `src.kind, ctrl.present` |
-
-- `mov · 4 B · dst:r src:imm ctrl:imm` (216 encodings, 48 flipped)
-
-  | bits | field |
-  |---|---|
-  | 0..2 | `fixed` |
-  | 3 | `dst.width` |
-  | 4..7 | `dst[1..4]` |
-  | 8..14 | `src[0..6]` |
-  | 15 | `src[7] / src.kind, ctrl.present` |
-  | 16 | `ctrl[0] / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
-  | 17..18 | `fixed` |
-  | 19..21 | `ctrl[3..5]` |
-  | 22..23 | `dst[5..6], ctrl[6..7]` |
-  | 24 | `ctrl[8] / src.kind, ctrl.present` |
-  | 25 | `ctrl[9] / src.kind, ctrl.present` |
-  | 26 | `ctrl[10]` |
-  | 27 | `ctrl[11] / src.kind, ctrl.present` |
-  | 28 | `ctrl[12] / src.kind, ctrl.present` |
-  | 29..31 | `ctrl[13..15]` |
-
-- `mov · 4 B · dst:r src:imm` (86 encodings, 48 flipped)
-
-  | bits | field |
-  |---|---|
-  | 0..2 | `fixed` |
-  | 3 | `dst.width, src.width / dst.width, dst[7], src.width` |
-  | 4..7 | `dst[1..4]` |
-  | 8 | `src.width, src[0], ctrl.present / dst[7], src.width, src[0], ctrl.present / dst[7], src.width, src[0], ctrl.present, sync / src.width, src[0], ctrl.present, sync` |
-  | 9 | `src.width, src[1], ctrl.present / dst[7], src.width, src[1], ctrl.present / dst[7], src.width, src[1], ctrl.present, sync / src.width, src[1], ctrl.present, sync` |
-  | 10 | `src.width, src[2], ctrl.present / dst[7], src.width, src[2], ctrl.present / dst[7], src.width, src[2], ctrl.present, sync / src.width, src[2], ctrl.present, sync` |
-  | 11 | `src.width, src[3], ctrl.present / dst[7], src.width, src[3], ctrl.present / dst[7], src.width, src[3], ctrl.present, sync / src.width, src[3], ctrl.present, sync` |
-  | 12 | `src.width, src[4], ctrl.present / dst[7], src.width, src[4], ctrl.present / dst[7], src.width, src[4], ctrl.present, sync / src.width, src[4], ctrl.present, sync` |
-  | 13 | `src.width, src[5], ctrl.present / dst[7], src.width, src[5], ctrl.present / dst[7], src.width, src[5], ctrl.present, sync / src.width, src[5], ctrl.present, sync` |
-  | 14 | `src.width, src[6], ctrl.present / dst[7], src.width, src[6], ctrl.present / dst[7], src.width, src[6], ctrl.present, sync / src.width, src[6], ctrl.present, sync` |
-  | 15 | `src.width, src[7], ctrl.present / dst[7], src.width, src[7], ctrl.present / dst[7], src.width, src[7], ctrl.present, sync / src.width, src[7], ctrl.present, sync` |
-  | 16 | `src.kind / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync / src.width, ctrl.present` |
-  | 17..18 | `fixed` |
-  | 19 | `src.width, ctrl.present / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
-  | 20 | `src.width, ctrl.present / dst[7], src.width, ctrl.present / dst[7], src.width, ctrl.present, sync / src.width, ctrl.present, sync` |
+  | 19 | — |
+  | 20 | `src.kind, ctrl.present / src.kind, ctrl.present, sync` |
   | 21 | — |
-  | 22 | `dst[5]` |
-  | 23 | `dst[6] / rule` |
-  | 24 | `— / rule` |
-  | 25 | `dst[7] / —` |
-  | 26..28 | — |
+  | 22..23 | `dst[5..6]` |
+  | 24 | `— / dst[0]` |
+  | 25 | `dst.kind` |
+  | 26 | `src.kind, ctrl.present / src.kind, ctrl.present, sync` |
+  | 27 | `src.kind / src.kind, ctrl.present / src.kind, ctrl.present, sync` |
+  | 28 | `src[7]` |
+  | 29..31 | `sync` |
+
+- `mov · 4 B · dst:s src:imm` (8 encodings)
+
+  | bits | field |
+  |---|---|
+  | 0..2 | `fixed` |
+  | 3 | `dst.width, src.width` |
+  | 4..7 | `dst[1..4]` |
+  | 8 | `src.width, src[0], ctrl.present / src.width, src[0], ctrl.present, sync` |
+  | 9 | `src.width, src[1], ctrl.present / src.width, src[1], ctrl.present, sync` |
+  | 10 | `src.width, src[2], ctrl.present / src.width, src[2], ctrl.present, sync` |
+  | 11 | `src.width, src[3], ctrl.present / src.width, src[3], ctrl.present, sync` |
+  | 12 | `src.width, src[4], ctrl.present / src.width, src[4], ctrl.present, sync` |
+  | 13 | `src.width, src[5], ctrl.present / src.width, src[5], ctrl.present, sync` |
+  | 14 | `src.width, src[6], ctrl.present / src.width, src[6], ctrl.present, sync` |
+  | 15 | `src.width, src[7], ctrl.present / src.width, src[7], ctrl.present, sync` |
+  | 16 | `src.kind` |
+  | 17..18 | `fixed` |
+  | 19..20 | `src.width, ctrl.present / src.width, ctrl.present, sync` |
+  | 21 | — |
+  | 22..23 | `dst[5..6]` |
+  | 24 | — |
+  | 25 | `dst.kind` |
+  | 26..28 | `src.width, ctrl.present / src.width, ctrl.present, sync` |
   | 29..31 | `sync` |
 
 - `mov · 4 B · dst:r src:u` (5 encodings)
@@ -775,11 +808,16 @@ Fields:
   | 9..15 | `src[1..7]` |
   | 16 | `src.kind, ctrl.present` |
   | 17..18 | `fixed` |
-  | 19..21 | — |
+  | 19 | — |
+  | 20 | `src.kind, ctrl.present` |
+  | 21 | — |
   | 22..23 | `dst[5..6]` |
-  | 24..26 | `src.kind, ctrl.present` |
+  | 24 | `— / dst[0]` |
+  | 25 | `dst.kind` |
+  | 26 | `src.kind, ctrl.present` |
   | 27 | `src.kind` |
-  | 28..31 | `src.kind, ctrl.present` |
+  | 28 | `src.kind, ctrl.present` |
+  | 29..31 | `sync` |
 
 Examples:
 
@@ -787,17 +825,18 @@ Examples:
 5b000000                 mov r5, 0x0                                              # probes.atomics:atomic_bank_arr1024
 2b002000                 mov r2, 0x0                                              # probes.atomics:atomic_bank_hp127
 2b000020                 mov r2, 0x0                                              # probes.atomics:atomic_bank_hp254
-0b000002                 mov r64, 0x0                                             # probes.atomics:atomic_base_u3
+0b000002                 mov s0, 0x0                                              # probes.atomics:atomic_base_u3
 ```
 
 Provenance:
 
-- probes.basic (mov\_imm\_0, ld\_f32\_const0, probe\_mov\_u, mov\_reg\_half)
+- probes.basic (mov\_imm\_0, ld\_f32\_const0, mov\_uniform\_scalars)
 - probes.control\_flow
 - probes.mma
-- probes.high\_regs (mov\_zero\_lo vs mov\_zero\_hi: bit 23 = r32+ dst, zeroed r46/r48 accumulated by imad)
-- probes.atomics (32-bit zero form with bit 25 zeroes the device\_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic\_ret\_hp92, and in atomic\_self\_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified, because Metal 4.0 rejects 16-bit atomic&lt;ushort&gt;/atomic&lt;half&gt; and atomic\_bool\_xchg lowers to 32-bit device\_atomic xchg preceded by 32-bit mov r64, 0x0, and 16-bit zero accumulators under r64+ pressure stay in r0..r63)
-- zero-form bits 29-31 name the scoreboard slot to wait on before the write (probes.atomics mov\_slot\_chain\_a2: 0b000022 waits on slot 1, the release slot of the preceding copy of r64; atomic\_val\_exception: 0b0000c2 waits on slot 6 after a copy with release slot 6)
+- probes.high\_regs (mov\_zero\_lo vs mov\_zero\_hi: bit 23 = r32+ dst; mov\_gpr\_hi: 1b0401c2 copies r2 to spill slot s1 while waiting on slot 6; mov\_imm32\_b18\_lo: bit 24 = dst.half for 16-bit dst, bit 15 = last-use hint on GPR src; mov\_imm32\_b19\_store: bit 28 adds +64 to GPR src across r64..r67)
+- probes.mpp\_large (mm128x64\_sg4\_f16: cb260912 spills r83 to s12; mm128x64\_sg4\_f32: 73080922 spills r4l to s7l, b33a4110/b33b4111 copy r93l/r93h to r27l/r27h)
+- probes.atomics (bit 25 redirects dst to spill slot s0..s63 on both zero and copy forms: 4b000002/5b000002 zero s4/s5 before atomics in atomic\_ret\_hp92, and 0b000002 zeroes s0 in atomic\_self\_idx while r0 stays live)
+- bits 29-31 name the scoreboard slot (1-6) to wait on before the write (probes.atomics mov\_slot\_chain\_a2: 0b000022 waits on slot 1, atomic\_val\_exception: 0b0000c2 waits on slot 6)
 
 <a id="rule-11"></a>
 
@@ -2549,7 +2588,7 @@ Provenance:
 
 #### 32. `bitop`
 
-Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands, with scoreboard-slot wait bits.
+Evaluates a 10-byte bitwise 4-bit lookup-table operation (including AND, OR, XOR, NOT, and constant zero) on 16-bit or 32-bit operands targeting a GPR (r0 through r95) or per-thread spill slot, with scoreboard-slot wait bits.
 
 - **Kind:** alu
 - **Length:** 10 bytes
@@ -2565,7 +2604,7 @@ pattern .....011  ........  .....11.
 
 Fields:
 
-- `lut0xc · 10 B · dst:r a:r b:r` (1152 encodings, 48 flipped)
+- `lut0xc · 10 B · dst:s a:r b:r` (899 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -2586,17 +2625,23 @@ Fields:
   | 32..33 | `op` |
   | 34..35 | — |
   | 36 | `b.kind` |
-  | 37..40 | — |
+  | 37 | `dst.kind` |
+  | 38..39 | — |
+  | 40 | `a[7]` |
   | 41 | `b.kind` |
-  | 42 | — |
+  | 42 | `b[7]` |
   | 43 | `op` |
-  | 44 | — |
+  | 44 | `dst[7]` |
   | 45..47 | `sync` |
-  | 48..60 | — |
+  | 48..49 | — |
+  | 50..53 | `dst[8..11]` |
+  | 54..60 | — |
   | 61..63 | `sync` |
-  | 64..79 | — |
+  | 64..66 | — |
+  | 67..68 | `dst[12..13]` |
+  | 69..79 | — |
 
-- `xor · 10 B · dst:r a:r b:r` (220 encodings, 48 flipped)
+- `lut0xc · 10 B · dst:r a:r b:r` (253 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -2617,17 +2662,52 @@ Fields:
   | 32..33 | `op` |
   | 34..35 | — |
   | 36 | `b.kind` |
-  | 37..40 | — |
+  | 37 | `dst.kind` |
+  | 38..39 | — |
+  | 40 | `a[7]` |
   | 41 | `b.kind` |
-  | 42 | — |
+  | 42 | `b[7]` |
   | 43 | `op` |
-  | 44 | — |
+  | 44 | `dst[7]` |
   | 45..47 | `sync` |
   | 48..60 | — |
   | 61..63 | `sync` |
   | 64..79 | — |
 
-- `and · 10 B · dst:r a:r b:imm` (89 encodings, 48 flipped)
+- `xor · 10 B · dst:r a:r b:r` (155 encodings, 48 flipped)
+
+  | bits | field |
+  |---|---|
+  | 0..2 | `fixed` |
+  | 3 | `dst.width, a.width, b.width` |
+  | 4..7 | `dst[1..4]` |
+  | 8 | — |
+  | 9..14 | `a[1..6]` |
+  | 15 | — |
+  | 16 | `op` |
+  | 17..18 | `fixed` |
+  | 19..20 | — |
+  | 21 | `sync.raw` |
+  | 22..23 | `dst[5..6]` |
+  | 24 | — |
+  | 25..30 | `b[1..6]` |
+  | 31 | — |
+  | 32..33 | `op` |
+  | 34..35 | — |
+  | 36 | `b.kind` |
+  | 37 | `dst.kind` |
+  | 38..39 | — |
+  | 40 | `a[7]` |
+  | 41 | `b.kind` |
+  | 42 | `b[7]` |
+  | 43 | `op` |
+  | 44 | `dst[7]` |
+  | 45..47 | `sync` |
+  | 48..60 | — |
+  | 61..63 | `sync` |
+  | 64..79 | — |
+
+- `and · 10 B · dst:r a:r b:imm` (87 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -2648,13 +2728,53 @@ Fields:
   | 32..33 | `op` |
   | 34..35 | — |
   | 36 | `b.kind` |
-  | 37..42 | — |
+  | 37 | `dst.kind` |
+  | 38..39 | — |
+  | 40 | `a[7]` |
+  | 41..42 | — |
   | 43 | `op` |
-  | 44 | — |
+  | 44 | `dst[7]` |
   | 45..47 | `sync` |
   | 48..60 | — |
   | 61..63 | `sync` |
   | 64..79 | — |
+
+- `xor · 10 B · dst:s a:r b:r` (65 encodings, 48 flipped)
+
+  | bits | field |
+  |---|---|
+  | 0..2 | `fixed` |
+  | 3 | `dst.width, a.width, b.width` |
+  | 4..7 | `dst[1..4]` |
+  | 8 | — |
+  | 9..14 | `a[1..6]` |
+  | 15 | — |
+  | 16 | `op` |
+  | 17..18 | `fixed` |
+  | 19..20 | — |
+  | 21 | `sync.raw` |
+  | 22..23 | `dst[5..6]` |
+  | 24 | — |
+  | 25..30 | `b[1..6]` |
+  | 31 | — |
+  | 32..33 | `op` |
+  | 34..35 | — |
+  | 36 | `b.kind` |
+  | 37 | `dst.kind` |
+  | 38..39 | — |
+  | 40 | `a[7]` |
+  | 41 | `b.kind` |
+  | 42 | `b[7]` |
+  | 43 | `op` |
+  | 44 | `dst[7]` |
+  | 45..47 | `sync` |
+  | 48..49 | — |
+  | 50..53 | `dst[8..11]` |
+  | 54..60 | — |
+  | 61..63 | `sync` |
+  | 64..66 | — |
+  | 67..68 | `dst[12..13]` |
+  | 69..79 | — |
 
 - `lut0x0 · 10 B · dst:r` (41 encodings)
 
@@ -2672,88 +2792,24 @@ Fields:
   | 24..31 | — |
   | 32..33 | `op, a.present, b.present` |
   | 34..36 | — |
-  | 37 | `dst[7], bank.present / —` |
+  | 37 | `dst.kind` |
   | 38..42 | — |
   | 43 | `op, a.present, b.present` |
-  | 44 | — |
+  | 44 | `dst[7]` |
   | 45..47 | `sync` |
   | 48..60 | — |
   | 61..63 | `sync` |
   | 64..79 | — |
 
-- `lut0x0 · 10 B · dst:r bank:imm` (37 encodings)
-
-  | bits | field |
-  |---|---|
-  | 0..2 | `fixed` |
-  | 3 | `dst.width, dst[7], bank.present` |
-  | 4..7 | `dst[1..4]` |
-  | 8..15 | — |
-  | 16 | `op, dst[7], bank.present, a.present, b.present` |
-  | 17..18 | `fixed` |
-  | 19..20 | — |
-  | 21 | `sync.raw` |
-  | 22..23 | `dst[5..6]` |
-  | 24..31 | — |
-  | 32 | `op, dst[7], bank.present, a.present, b.present` |
-  | 33 | `op, dst[7], bank.present, a.present, b.present` |
-  | 34..35 | — |
-  | 36 | `dst[7], bank.present` |
-  | 37 | `dst[7], bank.present` |
-  | 38..40 | — |
-  | 41 | `dst[7], bank.present` |
-  | 42 | — |
-  | 43 | `op, dst[7], bank.present, a.present, b.present` |
-  | 44 | `bank[0]` |
-  | 45..47 | `sync` |
-  | 48..49 | — |
-  | 50..53 | `bank[1..4]` |
-  | 54..60 | — |
-  | 61..63 | `sync` |
-  | 64..66 | — |
-  | 67..68 | `bank[5..6]` |
-  | 69..79 | — |
-
-- `and · 10 B · dst:r a:r b:u` (34 encodings)
-
-  | bits | field |
-  |---|---|
-  | 0..2 | `fixed` |
-  | 3 | `dst.width, a.width, b.width` |
-  | 4..7 | `dst[1..4]` |
-  | 8 | — |
-  | 9..14 | `a[1..6]` |
-  | 15 | — |
-  | 16 | `op, a.present, b.present` |
-  | 17..18 | `fixed` |
-  | 19..20 | — |
-  | 21 | `sync.raw` |
-  | 22..23 | `dst[5..6]` |
-  | 24 | — |
-  | 25..30 | `b[1..6]` |
-  | 31 | — |
-  | 32..33 | `op` |
-  | 34..35 | — |
-  | 36 | `b.kind` |
-  | 37..40 | — |
-  | 41 | `b.kind` |
-  | 42 | — |
-  | 43 | `op` |
-  | 44 | — |
-  | 45..47 | `sync` |
-  | 48..60 | — |
-  | 61..63 | `sync` |
-  | 64..79 | — |
-
-Other forms: `xor · 10 B · dst:r a:r b:imm` (11), `lut0x4 · 10 B · dst:r a:r b:imm` (8), `xor · 10 B · dst:r a:r b:u` (7), `and · 10 B · dst:r a:r b:r` (2), `not · 10 B · dst:r a:r` (2), `or · 10 B · dst:r a:r b:r` (2), `lut0x4 · 10 B · dst:r a:r b:u` (1), `or · 10 B · dst:r a:r b:imm` (1).
+Other forms: `lut0x0 · 10 B · dst:s` (37), `and · 10 B · dst:r a:r b:u` (34), `xor · 10 B · dst:r a:r b:imm` (11), `lut0x4 · 10 B · dst:r a:r b:imm` (8), `xor · 10 B · dst:r a:r b:u` (7), `and · 10 B · dst:r a:r b:r` (2), `and · 10 B · dst:s a:r b:imm` (2), `not · 10 B · dst:r a:r` (2), `or · 10 B · dst:r a:r b:r` (2), `lut0x4 · 10 B · dst:r a:r b:u` (1), `or · 10 B · dst:r a:r b:imm` (1).
 
 Examples:
 
 ```text
-4b0b0f00220000940000     bitop lut0xc r4, r5, r0                                  # probes.atomics:atomic_noret_hp96
+4b0b0f00220000940000     bitop lut0xc s4, r5, r0                                  # probes.atomics:atomic_noret_hp96
 6b0c0f0c000200800000     bitop and r6, r6, u6                                     # probes.atomics:atomic_bank_arr1024
 0b0f3e0d022800000000     bitop xor r0, r7, r6                                     # probes.atomics:atomic_gpr_base_multi
-0b000600200000140000     bitop lut0x0 r64                                         # probes.atomics:atomic_b64_dead
+0b000600200000140000     bitop lut0x0 s0                                          # probes.atomics:atomic_b64_dead
 ab830609020200000000     bitop lut0x4 r10, r1, u4                                 # probes.math:f32_round_ops
 2b81078f120a00000000     bitop or r2, r0, 0xf                                     # probes.int_alu:bitop_imm_vals
 6b810600010800000000     bitop not r6, r0                                         # probes.int_alu:int_reg_diff
@@ -2761,11 +2817,12 @@ ab830609020200000000     bitop lut0x4 r10, r1, u4                               
 
 Provenance:
 
-- probes.int\_alu (and/or/xor/not/bitop\_imm\_vals)
+- probes.int\_alu (and\_u32, or\_u32, xor\_u32, not\_u32, bitop\_imm\_vals)
 - probes.mma (tg\_ld\_st\_barrier)
-- probes.high\_regs (mov\_zero\_hi: bit 23 = r32+ dst, lut0xc r32&lt;-r33 chain read by imad r32l)
-- probes.atomics (constant-zero LUT omits source reads: in atomic\_val\_lane\_x, 0b000600200000140000 runs right after an unwaited device\_load to r0; its 32-bit register form with bit 37 zeroes the device\_atomic return register r(N+64) with a 7-bit register bank in bit 44 (bank\[0\]), bits 50-53 (bank\[1..4\]), and bits 67-68 (bank\[5..6\]), matching the following device\_atomic and GPR mov across banks 0 through 64 in atomic\_ret\_hp100, mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, and atomic\_bank\_arr256..arr4096; every such encoding precedes a device\_atomic, while lut0xc copies with bit 37 in probes.high\_regs/mpp\_large keep their plain destination; 16-bit, immediate, and uniform lut0x0 forms with bit 37 unverified)
-- bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6, the layout of the 8-byte GPR mov tail (probes.atomics mov\_slot\_chain\_a2..a7: the xor that reads a GPR mov copy with result slot s and the lut0x0 r64 that follows a copy with release slot s both set the bit for slot s)
+- probes.high\_regs (mov\_zero\_hi: bit 23 = r32+ dst; mov\_gpr\_hi, mov\_imm32\_b19\_r73\_r78, mov\_imm32\_b19\_r80\_r95, mov\_imm32\_b19\_store, mov\_imm32\_bank\_arr64..arr2048: bit 40 adds +64 to s0, bit 42 adds +64 to GPR s1, and when bit 37 is clear bit 44 adds +64 to GPR dst across r64..r95; when bit 37 is set, dst is redirected to per-thread spill slot s(64 \* bank + slot) across all LUTs (lut0x0, lut0xc, xor, and) with a 7-bit bank in bit 44 (bank\[0\]), bits 50-53 (bank\[1..4\]), and bits 67-68 (bank\[5..6\]))
+- probes.mpp\_large (mm128x64\_sg4\_f16: 4b014f83302200000000 writes and result to s20 read back by mov r1, s20; lut0xc copies with bit 37 spill r64..r95 into s3..s24)
+- probes.atomics (constant-zero LUT omits source reads: in atomic\_val\_lane\_x, 0b000600200000140000 zeroes s0 right after an unwaited device\_load to r0; banks 0 through 64 verified in atomic\_ret\_hp100, mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, and atomic\_bank\_arr256..arr4096)
+- bits 45-47 wait on scoreboard slots 1-3 and bits 61-63 on slots 4-6, matching the 8-byte spill-load mov tail (probes.atomics mov\_slot\_chain\_a2..a7)
 
 <a id="rule-33"></a>
 
@@ -3312,7 +3369,7 @@ The `mem` rules decode device, threadgroup, and local memory loads, stores, and 
 
 #### 13. `device_atomic`
 
-Executes an asynchronous atomic read-modify-write operation (e.g., add, exchange, compare-and-swap, or bitwise logic) in device memory, optionally returning the previous value in r(N+64) via a scoreboard slot.
+Executes an asynchronous atomic read-modify-write operation (e.g., add, exchange, compare-and-swap, or bitwise logic) in device memory, optionally returning the previous value in per-thread spill slot s(64 \* bank + slot) via a scoreboard slot.
 
 - **Kind:** mem
 - **Length:** 14 bytes
@@ -3328,7 +3385,7 @@ pattern 01100111  ......01
 
 Fields:
 
-- `add · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (57 encodings, 48 flipped)
+- `add · 14 B · dst:s val:r base:u idx:r off:imm` (57 encodings, 48 flipped)
 
   | bits | field |
   |---|---|
@@ -3336,8 +3393,7 @@ Fields:
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
-  | 24..29 | `dst[1..6]` |
-  | 30..39 | `bank[0..9]` |
+  | 24..39 | `dst[1..16]` |
   | 40..46 | `base[2..8]` |
   | 47..53 | `val[1..7]` |
   | 54 | `idx.width, idx[0] / idx[0]` |
@@ -3345,8 +3401,8 @@ Fields:
   | 62 | `idx.present, off.present, ctrl.present` |
   | 63 | `idx.width` |
   | 64..72 | — |
-  | 73 | `dst.present, bank.present, sync / sync` |
-  | 74..75 | `sync / dst.present, bank.present, sync` |
+  | 73 | `dst.present, sync / sync` |
+  | 74..75 | `sync / dst.present, sync` |
   | 76..79 | — |
   | 80..95 | `off[0..15]` |
   | 96 | — |
@@ -3361,7 +3417,7 @@ Fields:
   | 106 | `idx.present, off.present, ctrl.present` |
   | 107..111 | — |
 
-- `add · 14 B · dst:r val:r base:u idx:imm bank:imm` (47 encodings)
+- `add · 14 B · dst:s val:r base:u idx:imm` (47 encodings)
 
   | bits | field |
   |---|---|
@@ -3369,8 +3425,7 @@ Fields:
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
-  | 24..29 | `dst[1..6]` |
-  | 30..39 | `bank[0..9]` |
+  | 24..39 | `dst[1..16]` |
   | 40..46 | `base[2..8]` |
   | 47..53 | `val[1..7]` |
   | 54 | `idx[0] / idx[2] / idx[4] / idx[3]` |
@@ -3390,8 +3445,8 @@ Fields:
   | 68 | `idx[14] / idx[16] / idx[18] / idx[17]` |
   | 69 | `idx[15] / idx[17] / idx[19] / idx[18]` |
   | 70..72 | — |
-  | 73 | `dst.present, bank.present, sync / sync` |
-  | 74..75 | `sync / dst.present, bank.present, sync` |
+  | 73 | `dst.present, sync / sync` |
+  | 74..75 | `sync / dst.present, sync` |
   | 76..79 | — |
   | 80..81 | `idx[0..1]` |
   | 82 | `idx[2] / idx` |
@@ -3418,7 +3473,7 @@ Fields:
   | 105..106 | `idx.kind, off.present / idx.present, ctrl.present` |
   | 107..111 | — |
 
-- `add · 14 B · dst:r val:r base:r idx:r off:imm bank:imm` (4 encodings)
+- `add · 14 B · dst:s val:r base:r idx:r off:imm` (4 encodings)
 
   | bits | field |
   |---|---|
@@ -3426,8 +3481,7 @@ Fields:
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
-  | 24..29 | `dst[1..6]` |
-  | 30..39 | `bank[0..9]` |
+  | 24..39 | `dst[1..16]` |
   | 40..46 | `base[1..7]` |
   | 47..53 | `val[1..7]` |
   | 54 | `idx.width, idx[0]` |
@@ -3435,8 +3489,8 @@ Fields:
   | 62 | `idx.present, off.present, ctrl.present` |
   | 63 | `idx.width` |
   | 64..72 | — |
-  | 73 | `sync / dst.present, bank.present, sync` |
-  | 74 | `dst.present, bank.present, sync / sync` |
+  | 73 | `sync / dst.present, sync` |
+  | 74 | `dst.present, sync / sync` |
   | 75 | `sync` |
   | 76..79 | — |
   | 80..95 | `off[0..15]` |
@@ -3452,7 +3506,7 @@ Fields:
   | 106 | `idx.present, off.present, ctrl.present` |
   | 107..111 | — |
 
-- `add · 14 B · dst:r val:r base:u idx:u off:imm bank:imm` (2 encodings)
+- `add · 14 B · dst:s val:r base:u idx:u off:imm` (2 encodings)
 
   | bits | field |
   |---|---|
@@ -3460,8 +3514,7 @@ Fields:
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
-  | 24..29 | `dst[1..6]` |
-  | 30..39 | `bank[0..9]` |
+  | 24..39 | `dst[1..16]` |
   | 40..46 | `base[2..8]` |
   | 47..53 | `val[1..7]` |
   | 54 | `idx.width, idx[0]` |
@@ -3469,7 +3522,7 @@ Fields:
   | 62 | `idx.present, off.present, ctrl.present` |
   | 63 | `idx.width` |
   | 64..72 | — |
-  | 73 | `dst.present, bank.present, sync` |
+  | 73 | `dst.present, sync` |
   | 74..75 | `sync` |
   | 76..79 | — |
   | 80..95 | `off[0..15]` |
@@ -3498,7 +3551,7 @@ Fields:
   | 47..53 | `val[1..7]` |
   | 54..69 | `idx[0..15]` |
   | 70..72 | — |
-  | 73..75 | `dst.present, bank.present, sync` |
+  | 73..75 | `dst.present, sync` |
   | 76..79 | — |
   | 80..95 | `idx[0..15]` |
   | 96 | — |
@@ -3511,7 +3564,7 @@ Fields:
   | 105..106 | `idx.kind, off.present` |
   | 107..111 | — |
 
-- `cas · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (2 encodings)
+- `cas · 14 B · dst:s val:r base:u idx:r off:imm` (2 encodings)
 
   | bits | field |
   |---|---|
@@ -3519,8 +3572,7 @@ Fields:
   | 10..11 | — |
   | 12..17 | `sync` |
   | 18..23 | `sync.raw` |
-  | 24..29 | `dst[1..6]` |
-  | 30..39 | `bank[0..9]` |
+  | 24..39 | `dst[1..16]` |
   | 40..46 | `base[2..8]` |
   | 47..53 | `val[1..7]` |
   | 54 | `idx.width, idx[0]` |
@@ -3528,7 +3580,7 @@ Fields:
   | 62 | `idx.present, off.present, ctrl.present` |
   | 63 | `idx.width` |
   | 64..72 | — |
-  | 73 | `dst.present, bank.present, sync` |
+  | 73 | `dst.present, sync` |
   | 74..75 | `sync` |
   | 76..79 | — |
   | 80..95 | `off[0..15]` |
@@ -3542,28 +3594,28 @@ Fields:
   | 106 | `idx.present, off.present, ctrl.present` |
   | 107..111 | — |
 
-Other forms: `sub · 14 B · dst:r val:r base:u idx:imm bank:imm` (2), `xchg · 14 B · dst:r val:r base:u idx:imm bank:imm` (2), `xchg · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (2), `add · 14 B · val:r base:u idx:r off:imm` (1), `and · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `and · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `fadd · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `fadd · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `or · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `or · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `smax · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `smin · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `smin · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `sub · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `umax · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `umax · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `umin · 14 B · dst:r val:r base:u idx:imm bank:imm` (1), `umin · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1), `xor · 14 B · dst:r val:r base:u idx:r off:imm bank:imm` (1).
+Other forms: `sub · 14 B · dst:s val:r base:u idx:imm` (2), `xchg · 14 B · dst:s val:r base:u idx:imm` (2), `xchg · 14 B · dst:s val:r base:u idx:r off:imm` (2), `add · 14 B · val:r base:u idx:r off:imm` (1), `and · 14 B · dst:s val:r base:u idx:imm` (1), `and · 14 B · dst:s val:r base:u idx:r off:imm` (1), `fadd · 14 B · dst:s val:r base:u idx:imm` (1), `fadd · 14 B · dst:s val:r base:u idx:r off:imm` (1), `or · 14 B · dst:s val:r base:u idx:imm` (1), `or · 14 B · dst:s val:r base:u idx:r off:imm` (1), `smax · 14 B · dst:s val:r base:u idx:r off:imm` (1), `smin · 14 B · dst:s val:r base:u idx:imm` (1), `smin · 14 B · dst:s val:r base:u idx:r off:imm` (1), `sub · 14 B · dst:s val:r base:u idx:r off:imm` (1), `umax · 14 B · dst:s val:r base:u idx:imm` (1), `umax · 14 B · dst:s val:r base:u idx:r off:imm` (1), `umin · 14 B · dst:s val:r base:u idx:imm` (1), `umin · 14 B · dst:s val:r base:u idx:r off:imm` (1), `xor · 14 B · dst:s val:r base:u idx:r off:imm` (1).
 
 Examples:
 
 ```text
-6701560000000081010200006002 device_atomic add r64, val=r0, base=u0:u1, idx=r2        # probes.atomics:atomic_b64_dead
-6711540000800080000200007c02 device_atomic xchg r64, val=r1, base=u0:u1, idx=r0       # probes.atomics:atomic_bool_xchg
-67115400008001e2044200001600 device_atomic sub r64, val=r3, base=u0:u1, idx=imm(0x13880) # probes.atomics:atomic_off20000_sub
-6701560000008080000200006202 device_atomic and r64, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_and_u32
-6701560000000081000200006402 device_atomic cas r64, val=r0..r1, base=u0:u1, idx=r2    # probes.atomics:atomic_op_cas_u32
-6701560000008080000200006602 device_atomic fadd r64, val=r0, base=u0:u1, idx=r1       # probes.atomics:atomic_op_add_f32
-6701560000008080000200006c02 device_atomic or r64, val=r0, base=u0:u1, idx=r1         # probes.atomics:atomic_op_or_u32
-6701560000008080000200006a02 device_atomic smin r64, val=r0, base=u0:u1, idx=r1       # probes.atomics:atomic_op_min_i32
-6701560000008080000200007802 device_atomic umax r64, val=r0, base=u0:u1, idx=r1       # probes.atomics:atomic_op_max_u32
-6701560000008080000200007a02 device_atomic umin r64, val=r0, base=u0:u1, idx=r1       # probes.atomics:atomic_op_min_u32
-6701560000008080000200006802 device_atomic smax r64, val=r0, base=u0:u1, idx=r1       # probes.atomics:atomic_op_max_i32
-6701560000008080000200007e02 device_atomic xor r64, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_xor_u32
+6701560000000081010200006002 device_atomic add s0, val=r0, base=u0:u1, idx=r2         # probes.atomics:atomic_b64_dead
+6711540000800080000200007c02 device_atomic xchg s0, val=r1, base=u0:u1, idx=r0        # probes.atomics:atomic_bool_xchg
+67115400008001e2044200001600 device_atomic sub s0, val=r3, base=u0:u1, idx=imm(0x13880) # probes.atomics:atomic_off20000_sub
+6701560000008080000200006202 device_atomic and s0, val=r0, base=u0:u1, idx=r1         # probes.atomics:atomic_op_and_u32
+6701560000000081000200006402 device_atomic cas s0, val=r0..r1, base=u0:u1, idx=r2     # probes.atomics:atomic_op_cas_u32
+6701560000008080000200006602 device_atomic fadd s0, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_add_f32
+6701560000008080000200006c02 device_atomic or s0, val=r0, base=u0:u1, idx=r1          # probes.atomics:atomic_op_or_u32
+6701560000008080000200006a02 device_atomic smin s0, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_min_i32
+6701560000008080000200007802 device_atomic umax s0, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_max_u32
+6701560000008080000200007a02 device_atomic umin s0, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_min_u32
+6701560000008080000200006802 device_atomic smax s0, val=r0, base=u0:u1, idx=r1        # probes.atomics:atomic_op_max_i32
+6701560000008080000200007e02 device_atomic xor s0, val=r0, base=u0:u1, idx=r1         # probes.atomics:atomic_op_xor_u32
 ```
 
 Provenance:
 
-- probes.atomics (dst = return register r(64 + (byte3 & 0x3f)) when producer slot != 0, zeroed by the compiler first: atomic\_ret\_hp92/hp96/hp100 byte 3 = 0x04/0x05, 0x10, 0x65 read back from r68/r69, r80, r101; return-register bank = bits 30-39, matching the GPR mov and bitop lut0x0 bank across banks 0 through 64 in mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, atomic\_bank\_arr256, atomic\_bank\_arr1024, atomic\_bank\_arr2048, and atomic\_bank\_arr4096; base = bits 40-46, uniform u(2\*N):u(2\*N+1) when bit 104 is 0 (atomic\_base\_u1/u3) and GPR rN:r(N+1) when bit 104 is 1 (atomic\_gpr\_base\_multi, where bit 77 is the GPR-base last-use hint); val = bits 47-53: atomic\_val\_lane\_x/y/z/w use q.x..q.w = r0..r3, atomic\_val\_exception uses val=r0/r2 and idx=r1/r3, atomic\_ret\_hp92 the simd\_reduce sum r94, atomic\_self\_idx val = idx = r5; cas reads desired, expected from val, val + 1: atomic\_op\_cas\_u32 desired r0, expected r1; op = bits 97-100 across all addressing modes: atomic\_op\_\* and atomic\_off20000\_sub/xchg differ only there, add 0, and 1, cas 2, fadd 3, smax 4, smin 5, or 6, sub 0xb, umax 0xc, umin 0xd, xchg 0xe, xor 0xf; addressing uses idx\_kind = bits 105-106 and scale\_code = bits 101-103 (shift 0/2/3/4 for codes 1/3/4/0): idx\_kind = 0 computes byte offset (imm16 &lt;&lt; shift) + off16 from bits 54-69 and bits 80-95 (verified across atomic\_imm\_off\_1..131072 including 16383..16386 and 20000..20002), idx\_kind = 1 selects a GPR index in bits 54-61 (32-bit when bit 63 is 1, 16-bit half-reg with bit 54 = idx.half when bit 63 is 0, bit 79 = signed, bit 64 = idx last-use hint, plus optional off16 in bits 80-95; verified by atomic\_idx\_reg, atomic\_idx\_u16/i16/i32, atomic\_b64\_dead vs atomic\_b64\_live, and atomic\_gpr\_base\_multi), and idx\_kind = 2 selects a uniform register index (atomic\_u\_idx and atomic\_off\_65537); producer slot = bits 73-75: 0 discards the result without writing dst (atomic\_noret has no zeroing or read-back, and atomic\_noret\_hp96 keeps r64 live from device\_load r61..r64 across a slot-0, byte-3=0x00 atomic into mov r5, r64 after pop\_exec), slots 1-6 match the wait masks in atomic\_wait\_hp\*)
+- probes.atomics (dst = per-thread spill slot s(64 \* bank + (byte3 & 0x3f)) when producer slot != 0, zeroed by the compiler first: atomic\_ret\_hp92/hp96/hp100 byte 3 = 0x04/0x05, 0x10, 0x65 read back from s4/s5, s16, s101; 10-bit spill bank = bits 30-39, matching the spill-load mov and bitop bit-37 bank across banks 0 through 64 in mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, atomic\_bank\_arr256, atomic\_bank\_arr1024, atomic\_bank\_arr2048, and atomic\_bank\_arr4096; base = bits 40-46, uniform u(2\*N):u(2\*N+1) when bit 104 is 0 (atomic\_base\_u1/u3) and GPR rN:r(N+1) when bit 104 is 1 (atomic\_gpr\_base\_multi, where bit 77 is the GPR-base last-use hint); val = bits 47-53: atomic\_val\_lane\_x/y/z/w use q.x..q.w = r0..r3, atomic\_val\_exception uses val=r0/r2 and idx=r1/r3, atomic\_ret\_hp92 the simd\_reduce sum r94, atomic\_self\_idx val = idx = r5; cas reads desired, expected from val, val + 1: atomic\_op\_cas\_u32 desired r0, expected r1; op = bits 97-100 across all addressing modes: atomic\_op\_\* and atomic\_off20000\_sub/xchg differ only there, add 0, and 1, cas 2, fadd 3, smax 4, smin 5, or 6, sub 0xb, umax 0xc, umin 0xd, xchg 0xe, xor 0xf; addressing uses idx\_kind = bits 105-106 and scale\_code = bits 101-103 (shift 0/2/3/4 for codes 1/3/4/0): idx\_kind = 0 computes byte offset (imm16 &lt;&lt; shift) + off16 from bits 54-69 and bits 80-95 (verified across atomic\_imm\_off\_1..131072 including 16383..16386 and 20000..20002), idx\_kind = 1 selects a GPR index in bits 54-61 (32-bit when bit 63 is 1, 16-bit half-reg with bit 54 = idx.half when bit 63 is 0, bit 79 = signed, bit 64 = idx last-use hint, plus optional off16 in bits 80-95; verified by atomic\_idx\_reg, atomic\_idx\_u16/i16/i32, atomic\_b64\_dead vs atomic\_b64\_live, and atomic\_gpr\_base\_multi), and idx\_kind = 2 selects a uniform register index (atomic\_u\_idx and atomic\_off\_65537); producer slot = bits 73-75: 0 discards the result without writing dst (atomic\_noret has no zeroing or read-back, and atomic\_noret\_hp96 keeps r64 live across a slot-0 atomic), slots 1-6 match the wait masks in atomic\_wait\_hp\*)
 - probes.scoreboard (atomic\_ld\_use)
 - unverified: bit 78 (compiler hint that varies without changing operands, address, or slot), bit 62 on register-index forms, unobserved scale\_code values (2 and 5-7), and idx\_kind = 3
 - bits 12-17 wait on scoreboard slots 1-6 (probes.atomics mov\_slot\_\*, probes.high\_regs mov\_gpr\_hi, probes.mpp\_large: the first reader of a GPR mov or get\_sr result with slot s sets bit 11 + s)
@@ -3960,7 +4012,7 @@ Provenance:
 
 #### 19. `local_load`
 
-Issues an asynchronous load from per-thread local (spill) memory into general-purpose registers.
+Issues an asynchronous load from dynamically indexed per-thread local (spill) memory into general-purpose registers.
 
 - **Kind:** mem
 - **Length:** 12 bytes
@@ -3991,22 +4043,24 @@ Fields:
   | 39..47 | — |
   | 48..52 | `data.width` |
   | 53 | `data.width / —` |
-  | 54..63 | — |
-  | 64..71 | `slot[0..7]` |
+  | 54..65 | — |
+  | 66..71 | `slot[0..5]` |
   | 72..95 | — |
 
 Examples:
 
 ```text
-6f005406060a490101400300 local_load reg=r3l..r3h, idx=r3, slot=0x1                # probes.atomics:atomic_bank_arr1024
-6f0004060402490101400300 local_load reg=r3l..r3h, idx=r2, slot=0x1                # probes.atomics:atomic_bank_hp127
-6f00040a0402590101400300 local_load reg=r5..r6, idx=r2, slot=0x1                  # probes.atomics:atomic_bank_hp254
-6f0004120202570101000300 local_load reg=r9..r12, idx=r1, slot=0x1                 # probes.atomics:atomic_ret_hp100
+6f005406060a490101400300 local_load reg=r3l..r3h, idx=r3, slot=0x0                # probes.atomics:atomic_bank_arr1024
+6f0004060402490101400300 local_load reg=r3l..r3h, idx=r2, slot=0x0                # probes.atomics:atomic_bank_hp127
+6f00040a0402590101400300 local_load reg=r5..r6, idx=r2, slot=0x0                  # probes.atomics:atomic_bank_hp254
+6f0004120202570101000300 local_load reg=r9..r12, idx=r1, slot=0x0                 # probes.atomics:atomic_ret_hp100
 ```
 
 Provenance:
 
-- probes.spills (high\_pressure\_loop)
+- probes.spills (high\_pressure\_loop: byte 8 encodes (slot &lt;&lt; 2) \| 1, matching local\_store byte 8 slots 0..3)
+- probes.atomics (atomic\_ret\_hp100: byte 8 = 0x11 -&gt; slot 4)
+- probes.high\_regs (mov\_imm32\_bank\_arr64..arr2048: byte 8 = 0x41 -&gt; slot 0x10)
 
 <a id="rule-20"></a>
 
@@ -4296,7 +4350,7 @@ Examples:
 
 Provenance:
 
-- probes.atomics (atomic\_ret\_hp92, atomic\_wait\_hp90\_a4/hp90\_a5/hp92\_a5/hp94\_a3: each 06xx follows a device\_atomic whose result stays parked in r(N+64) across pop\_exec, and byte 1 = 1 &lt;&lt; (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6)
+- probes.atomics (atomic\_ret\_hp92, atomic\_wait\_hp90\_a4/hp90\_a5/hp92\_a5/hp94\_a3: each 06xx follows a device\_atomic whose result stays parked in spill slot sN across pop\_exec, and byte 1 = 1 &lt;&lt; (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6)
 - probes.mpp\_large (mm128x64\_sg4\_f32/f16/bf16: 06f0, 060c, 064c after device\_store runs before else\_icmp; device\_store carries no slot field, so the producers these waits drain are unverified)
 
 <a id="rule-37"></a>
@@ -4706,14 +4760,11 @@ The following lists collect the gaps in the decoder's model: rule bits without p
 Each entry quotes the provenance item that marks bits as *unverified*.
 
 - [`wait` (rule 3)](#rule-3): probes.mpp\_large (mm128x64\_sg4\_f32/f16/bf16: 06f0, 060c, 064c after device\_store runs before else\_icmp; device\_store carries no slot field, so the producers these waits drain are unverified)
-- [`get_sr` (rule 4)](#rule-4): bits 37-40 and 60 of the 8-byte tail are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)
-- [`mov` (rule 5)](#rule-5): bits 19, 37-40, and 60 are compiler hints with unverified function: both values of each bit occur with the same operand and slot linkage, bit 19 is set on most copies and clear on many copies at block entries (probes.mpp\_large), bits 37-39 = 3 or bit 40 mark copies at kernel or loop-body entry (probes.mpp\_large), and bit 60 occurs only with dst &lt; r32 in kernels that use r70+ (probes.atomics atomic\_\*\_hp\*, probes.mpp\_large)
-- [`mov` (rule 6)](#rule-6): bits 19, 37-40, and 60 are the GPR mov compiler hints with unverified function (both values occur with the same operand and slot linkage)
+- [`get_sr` (rule 4)](#rule-4): bits 37-40 of the 8-byte tail are compiler hints with unverified function
+- [`mov` (rule 5)](#rule-5): bits 19 and 37-40 are compiler hints with unverified function
+- [`mov` (rule 6)](#rule-6): bits 19 and 37-40 are compiler hints with unverified function
 - [`mov_imm32` (rule 7)](#rule-7): the remaining 10-byte tail bits are unverified: bit 69 is always 1 (byte 8 & 0xe1 == 0x20), and bits 77-79 take values 0-5 across runs of consecutive 10-byte forms
-- [`mov_imm32` (rule 7)](#rule-7): byte-4 bits 37-39 = 3 at mov\_imm32\_b19\_r80\_r95 0846 match the GPR mov hint field and have unverified function
-- [`mov` (rule 10)](#rule-10): probes.atomics (32-bit zero form with bit 25 zeroes the device\_atomic return register r(N+64): 4b000002/5b000002 precede atomics returning r68/r69 in atomic\_ret\_hp92, and in atomic\_self\_idx 0b000002 precedes an atomic returning r64 while r0 = q.x is still read afterwards; 16-bit zero form with bit 25 unverified, because Metal 4.0 rejects 16-bit atomic&lt;ushort&gt;/atomic&lt;half&gt; and atomic\_bool\_xchg lowers to 32-bit device\_atomic xchg preceded by 32-bit mov r64, 0x0, and 16-bit zero accumulators under r64+ pressure stay in r0..r63)
 - [`device_atomic` (rule 13)](#rule-13): unverified: bit 78 (compiler hint that varies without changing operands, address, or slot), bit 62 on register-index forms, unobserved scale\_code values (2 and 5-7), and idx\_kind = 3
-- [`bitop` (rule 32)](#rule-32): probes.atomics (constant-zero LUT omits source reads: in atomic\_val\_lane\_x, 0b000600200000140000 runs right after an unwaited device\_load to r0; its 32-bit register form with bit 37 zeroes the device\_atomic return register r(N+64) with a 7-bit register bank in bit 44 (bank\[0\]), bits 50-53 (bank\[1..4\]), and bits 67-68 (bank\[5..6\]), matching the following device\_atomic and GPR mov across banks 0 through 64 in atomic\_ret\_hp100, mov\_local\_on, atomic\_bank\_hp127, atomic\_bank\_hp254, and atomic\_bank\_arr256..arr4096; every such encoding precedes a device\_atomic, while lut0xc copies with bit 37 in probes.high\_regs/mpp\_large keep their plain destination; 16-bit, immediate, and uniform lut0x0 forms with bit 37 unverified)
 - [`exec_ctrl` (rule 37)](#rule-37): probes.mpp\_large (k0\_64x32\_sg4\_f16: jmp\_exec\_any layout with byte-2 bit 6 clear and zero offset, followed by aligned pop\_exec; semantics unverified, so no branch target)
 
 ### Rules without probe hits

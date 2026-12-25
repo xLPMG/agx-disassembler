@@ -19,6 +19,7 @@ from agx_disasm.isa.base import (
     extract_bits,
     reg_from_half,
     reg_r,
+    reg_s,
     reg_sr,
     reg_u,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "get_isa",
     "reg_from_half",
     "reg_r",
+    "reg_s",
     "reg_sr",
     "reg_u",
 ]
