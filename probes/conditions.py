@@ -325,4 +325,31 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "u32_imm_hi8": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* a [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a[tid];
+    if (x == 0x80u) out[tid] = 1u;
+    if (x == 0xffu) out[tid + 1] = 2u;
+}
+""",
+    ),
+    "f16_reg_cmp": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* a [[buffer(0)]],
+                  device const half* b [[buffer(1)]],
+                  device uint* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half x = a[tid];
+    half y = b[tid];
+    if (x < y) out[tid] = 1u;
+    if (x == y) out[tid + 1] = 2u;
+    if (x >= y) out[tid + 2] = 4u;
+}
+""",
+    ),
 }

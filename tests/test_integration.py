@@ -1,8 +1,10 @@
 """Integration tests using the native archive compiler and verified probe families."""
 
 import contextlib
+import importlib
 import io
 from pathlib import Path
+import pkgutil
 import subprocess
 import sys
 import tempfile
@@ -13,28 +15,19 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import probes
 from agx_disasm import cli
 from agx_disasm.cfg import build_cfg
+from agx_disasm.dataflow import analyze_dataflow
 from agx_disasm.decoder import decode
 from agx_disasm.macho import extract_kernel, extract_kernels, list_kernels
 from agx_disasm.metadata import decode_preamble, extract_metadata
 from agx_disasm.scoreboard import analyze_scoreboard
 from compile_cache import ARCHIVE_BIN, compile_msl
-from probes.atomics import PROBES as ATOMICS_PROBES
-from probes.basic import PROBES as BASIC_PROBES
 from probes.control_flow import PROBES as CF_PROBES
-from probes.convert import PROBES as CONVERT_PROBES
-from probes.fcmp import PROBES as FCMP_PROBES
-from probes.high_regs import PROBES as HIGH_REGS_PROBES
-from probes.int_alu import PROBES as INT_ALU_PROBES
-from probes.math import PROBES as MATH_PROBES
 from probes.metadata import PROBES as METADATA_PROBES
-from probes.mma import PROBES as MMA_PROBES
-from probes.mpp_large import PROBES as MPP_LARGE_PROBES
 from probes.scoreboard import PROBES as SCOREBOARD_PROBES
-from probes.simd_shuffle import PROBES as SIMD_SHUFFLE_PROBES
 from probes.smoke import PROBES as SMOKE_PROBES
-from probes.spills import PROBES as SPILLS_PROBES
 
 
 @unittest.skipUnless(ARCHIVE_BIN.is_file(), "Native archive compiler not built (run ./scripts/build_tools.sh)")
@@ -59,38 +52,41 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotEqual(b1, b2)
 
     def test_verified_probe_families_decode_100_percent(self) -> None:
-        selected = [
-            ("basic", BASIC_PROBES, ("sr_tid_x", "sr_tgit_linear", "sr_dispatch_tptg", "mov_imm32_high_regs_2", "fadd_rr", "ffma_rrr", "fimm_values", "fimm_f16_values")),
-            ("int_alu", INT_ALU_PROBES, ("iadd_u32_rr", "imad_u32", "shl_u32", "asr_i32", "and_u32")),
-            ("control_flow", CF_PROBES, ("loop_dynamic_short", "loop_dynamic_long", "loop_nested", "barrier_tg")),
-            ("mma", MMA_PROBES, ("tg_ld_f16", "sg_mma_f16_f32_acc", "sg_mma_diff_c", "coop_8", "mpp_matmul_f16_f32", "mpp_matmul_8_32_direct")),
-            ("convert", CONVERT_PROBES, ("f32_to_f16", "f32_to_i32", "u16_to_f16", "bf16_to_f32", "f32_to_bf16")),
-            ("fcmp", FCMP_PROBES, ("f32_cmp_ops", "f32_min_max_clamp", "if_fcmp", "while_fcmp")),
-            ("math", MATH_PROBES, ("f32_sfu_ops", "f32_round_ops", "f16_math_ops")),
-            ("simd_shuffle", SIMD_SHUFFLE_PROBES, ("simd_shuffles", "simd_reductions", "simd_int_and_quad")),
-            ("atomics", ATOMICS_PROBES, ("dev_atomic_u32", "dev_atomic_cas_i32", "tg_atomic_u32", "dev_atomic_f32")),
-            ("spills", SPILLS_PROBES, ("high_pressure_loop", "dynamic_local_array")),
-            ("metadata", METADATA_PROBES, tuple(METADATA_PROBES.keys())),
-            ("scoreboard", SCOREBOARD_PROBES, tuple(SCOREBOARD_PROBES.keys())),
-            ("high_regs", HIGH_REGS_PROBES, tuple(HIGH_REGS_PROBES.keys())),
-            ("mpp_large", MPP_LARGE_PROBES, tuple(MPP_LARGE_PROBES.keys())),
-        ]
-        for family_name, table, names in selected:
-            for name in names:
-                entry, source = table[name]
+        # Compile and verify every probe across all probes.* families (including probes.conditions),
+        # checking 100% decode coverage, valid branches, stop termination, and entry liveness.
+        known_cfg_infeasible = {"probes.high_regs:mov_imm32_b18_lo": (0,)}
+        total_checked = 0
+        for module_info in sorted(pkgutil.iter_modules(probes.__path__), key=lambda m: m.name):
+            family = f"probes.{module_info.name}"
+            module = importlib.import_module(family)
+            if not hasattr(module, "PROBES"):
+                continue
+            for name in sorted(module.PROBES):
+                entry, source = module.PROBES[name]
+                label = f"{family}:{name}"
                 binary = compile_msl(source, entry=entry, msl="4.0", name=name)
                 result = decode(binary)
                 self.assertEqual(
                     result.unknown_bytes,
                     0,
-                    msg=f"{family_name}.{name} had {result.unknown_bytes} unknown bytes",
+                    msg=f"{label} had {result.unknown_bytes} unknown bytes",
                 )
                 self.assertEqual(
                     result.invalid_branch_targets,
                     (),
-                    msg=f"{family_name}.{name} had invalid branch targets",
+                    msg=f"{label} had invalid branch targets",
                 )
-                self.assertEqual(result.instructions[-1].mnemonic, "stop")
+                self.assertEqual(result.instructions[-1].mnemonic, "stop", msg=label)
+                cfg = build_cfg(result)
+                df = analyze_dataflow(cfg)
+                expected_li = known_cfg_infeasible[label] if label in known_cfg_infeasible else ()
+                self.assertEqual(
+                    df.blocks[cfg.entry].live_in,
+                    expected_li,
+                    msg=f"Unexpected entry live_in in {label}",
+                )
+                total_checked += 1
+        self.assertGreaterEqual(total_checked, 400)
 
     def test_control_flow_loop_detection(self) -> None:
         expected_loops = {

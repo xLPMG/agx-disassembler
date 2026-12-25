@@ -59,7 +59,7 @@
     <text x="179.8" y="462.0" font-size="10.2" fill="#475569">async=2 waits=2 min_dist=0 high_stalls=1</text>
     <line x1="173.8" y1="468.0" x2="503.2" y2="468.0" stroke="#e2e8f0" stroke-width="1"/>
     <text x="179.8" y="482.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x0064:</tspan> <tspan font-weight="bold" fill="#0f766e">get_sr</tspan> r2, tid.x</text>
-    <text x="179.8" y="497.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x006c:</tspan> <tspan font-weight="bold" fill="#0f766e">iadd_isub</tspan> iadd r2, 0x2, r2</text>
+    <text x="179.8" y="497.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x006c:</tspan> <tspan font-weight="bold" fill="#0f766e">iadd_isub</tspan> iadd r2, r1, r2</text>
     <text x="179.8" y="512.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x0076:</tspan> <tspan font-weight="bold" fill="#0f766e">device_load</tspan> reg=r2, base=u0:u1, idx=r2</text>
     <text x="179.8" y="527.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x0084:</tspan> <tspan font-weight="bold" fill="#0f766e">iadd_isub</tspan> iadd r1, 0x1, r1</text>
     <text x="179.8" y="542.0" font-size="10.8" fill="#0f172a"><tspan fill="#64748b">0x008e:</tspan> <tspan font-weight="bold" fill="#0f766e">icmp</tspan> ieq p0, r1, u6</text>

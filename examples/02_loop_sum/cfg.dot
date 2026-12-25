@@ -4,7 +4,7 @@ digraph cfg {
 
   bb_0x0040 [label="BB_0x0040\lpeak_half=2 peak_regs=1 live_in=0 live_out=2\lasync=0 waits=0 min_dist=none high_stalls=0\l0x0040: icmp ieq p0, u6, 0x0\l0x004a: mov r0, 0x0\l0x004e: if_icmp if.not ctrl=0x215405\l0x0052: jmp_exec_none rel=+96\l"];
   bb_0x005c [label="BB_0x005c\lpeak_half=4 peak_regs=2 live_in=2 live_out=4\lasync=0 waits=0 min_dist=none high_stalls=0\l0x005c: mov r1, 0x0\l0x0060: if_icmp loop_push ctrl=0x1a5405\l"];
-  bb_0x0064 [color="orange", penwidth=2, label="BB_0x0064\lpeak_half=6 peak_regs=3 live_in=4 live_out=4\lasync=2 waits=2 min_dist=0 high_stalls=1\l0x0064: get_sr r2, tid.x\l0x006c: iadd_isub iadd r2, 0x2, r2\l0x0076: device_load reg=r2, base=u0:u1, idx=r2\l0x0084: iadd_isub iadd r1, 0x1, r1\l0x008e: icmp ieq p0, r1, u6\l0x0098: f32_alu fadd32 r0, r2, r0\l0x009e: while_icmp while.not ctrl=0x225404\l0x00a2: jmp_exec_any rel=-62\l"];
+  bb_0x0064 [color="orange", penwidth=2, label="BB_0x0064\lpeak_half=6 peak_regs=3 live_in=4 live_out=4\lasync=2 waits=2 min_dist=0 high_stalls=1\l0x0064: get_sr r2, tid.x\l0x006c: iadd_isub iadd r2, r1, r2\l0x0076: device_load reg=r2, base=u0:u1, idx=r2\l0x0084: iadd_isub iadd r1, 0x1, r1\l0x008e: icmp ieq p0, r1, u6\l0x0098: f32_alu fadd32 r0, r2, r0\l0x009e: while_icmp while.not ctrl=0x225404\l0x00a2: jmp_exec_any rel=-62\l"];
   bb_0x00ac [label="BB_0x00ac\lpeak_half=2 peak_regs=1 live_in=2 live_out=2\lasync=0 waits=0 min_dist=none high_stalls=0\l0x00ac: pop_exec n=2\l"];
   bb_0x00b2 [color="orange", penwidth=2, label="BB_0x00b2\lpeak_half=4 peak_regs=2 live_in=2 live_out=0\lasync=1 waits=1 min_dist=0 high_stalls=1\l0x00b2: pop_exec n=1\l0x00b8: get_sr r1, tid.x\l0x00bc: device_store reg=r0, base=u2:u3, idx=r1\l0x00ca: stop\l"];
 

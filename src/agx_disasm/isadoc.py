@@ -695,10 +695,14 @@ _EXT_SLOT_WAIT_RULES = (
     "threadgroup_store",
     "iadd_isub",
     "imad_imul",
+    "asr",
     "shift_extr",
     "conv",
+    "bitop_unary",
     "simd_shuffle",
     "mma",
+    "alu_17",
+    "alu_17_ext",
 )
 
 
@@ -1693,7 +1697,24 @@ def _md_derived(reference: IsaReference) -> List[str]:
         if overrides:
             lines.append("")
         if rule_count > 0:
-            lines.append(f"Provenance: {_md(derived_provenance(reference, arch, len(overrides)))}")
+            main_prov = derived_provenance(reference, arch, len(overrides))
+            lines.append(f"Provenance: {_md(main_prov)}")
+            profile = get_isa(arch)
+            special_rules: List[Tuple[str, str]] = []
+            for idx, base_spec in enumerate(reference.base.opcodes):
+                inherited = profile.opcodes[len(overrides) + idx].provenance
+                prefix = f"{base_spec.provenance}; {arch}: "
+                if not inherited.startswith(prefix):
+                    raise ValueError(
+                        f"Derived profile {arch!r} rule {base_spec.name!r} does not extend base provenance"
+                    )
+                suffix = inherited[len(prefix) :]
+                if suffix != main_prov:
+                    special_rules.append((base_spec.name, suffix))
+            if special_rules:
+                lines.append("")
+                for rule_name, suffix in special_rules:
+                    lines.append(f"- {_rule_link(reference.base, rule_name)}: {_md(suffix)}")
             lines.append("")
     return lines
 

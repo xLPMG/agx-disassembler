@@ -89,25 +89,25 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(dep.severity, "low")
 
     def test_atomic_results_link_through_return_register_moves(self) -> None:
-        # probes.atomics atomic_simple and atomic_ret_hp96: both atomics use producer slot 1.
+        # Real vectors from probes.atomics atomic_simple (slot 1) and atomic_ret_hp96 (slot 4).
         stream = (
-            "6711540000800100004200002000"  # 0x00: device_atomic add r64, val=r3, idx=imm(0x0)
-            "0c8009a700200000"              # 0x0e: mov r0, r64
-            "6711541000802f00004204002000"  # 0x16: device_atomic add r80, val=r95, idx=imm(0x4)
-            "3ca0090100200000"              # 0x24: mov r3, r80
+            "6711540000800100004200002000"  # 0x00: device_atomic add s0, val=r3, idx=imm(0x0) (slot 1)
+            "0c8009a700200000"              # 0x0e: mov r0, s0 (wait slot 1)
+            "6781541000802f00004800002000"  # 0x16: device_atomic add s16, val=r95, idx=imm(0x0) (slot 4)
+            "eca059a500000030"              # 0x24: mov r94, s16 (wait slot 4)
             "0e000000"
         )
         sb = analyze_scoreboard(_decode_cfg(stream))
         pairs = []
         for dep in sb.dependencies:
-            pairs.append((dep.producer_offset, dep.consumer_offset, dep.registers, dep.has_explicit_wait))
-        # Both read-backs set bit 45, the wait on scoreboard slot 1.
+            pairs.append((dep.producer_offset, dep.consumer_offset, dep.registers, dep.has_explicit_wait, dep.producer_slot))
         self.assertEqual(
             pairs,
-            [(0x00, 0x0E, ("s0l", "s0h"), True), (0x16, 0x24, ("s16l", "s16h"), True)],
+            [
+                (0x00, 0x0E, ("s0l", "s0h"), True, 1),
+                (0x16, 0x24, ("s16l", "s16h"), True, 4),
+            ],
         )
-        for dep in sb.dependencies:
-            self.assertEqual(dep.producer_slot, 1)
 
     def test_per_slot_wait_drains_only_matching_slot(self) -> None:
         # Interleaved atomics on slots 1, 2, 5: waiting on slot 1 must leave slot 2 in flight.

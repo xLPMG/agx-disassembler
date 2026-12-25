@@ -5,8 +5,8 @@ block_0x0040 (0x0040..0x009e, insts=10, preds=[-], succs=[-]):
   0040  1ca01006                          get_sr        r1, tid.x
   0044  6710440000012000510100404600      device_load   reg=r0, base=u0:u1, idx=r1  ; in0
   0052  24a71006                          get_sr        r2l, tgit_linear
-  0056  2b050fbf102200000000              bitop         and r2, r2, 0x3f
-  0060  23040681160a00000000              bitop         xor r2l, r2l, 0x1
+  0056  2b050fbf102200000000              bitop         and r2, r2l, 0x3f
+  0060  23040681160a00000000              bitop         xor r2h, r2l, 0x1
   006a  e702560008088000440200300200      threadgroup_store  reg=r0, base=u4, idx=r2l
   0078  070454610900                      threadgroup_barrier  flags=0x961
   007e  67025400080a8000440d00c00800      threadgroup_load  reg=r0, base=u4, idx=r2h
@@ -20,14 +20,14 @@ BLOCK STALLS:
   BB_0x0040: async=4 waits=4 barriers=1 max_in_flight=2 min_dist=0 avg_dist=2.0 high_stalls=3
 
 BARRIER DRAINS:
-  0x0078 (BB_0x0040): scope=threadgroup flags=threadgroup pending_async=3 domains=device,move
+  0x0078 (BB_0x0040): scope=threadgroup flags=threadgroup pending_async=0 domains=none
 
 ASYNC DEPENDENCIES:
   0x0040(get_sr:move) -> 0x0044(device_load) [r1l,r1h] slot=1 dist=0 alu=0 wait=0x0044 (severity=high)
   0x0052(get_sr:move) -> 0x0056(bitop) [r2l] slot=1 dist=0 alu=0 wait=0x0056 (severity=high)
-  0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] dist=3 alu=1 wait=0x0056 (severity=medium)
+  0x0044(device_load:device) -> 0x006a(threadgroup_store) [r0l,r0h] slot=6 dist=3 alu=1 wait=0x006a (severity=medium)
   0x0040(get_sr:move) -> 0x008c(device_store) [r1l,r1h] slot=1 dist=7 alu=1 wait=0x0044 (severity=none, barrier_drained)
-  0x007e(threadgroup_load:threadgroup) -> 0x008c(device_store) [r0l,r0h] dist=0 alu=0 wait=0x008c (severity=high)
+  0x007e(threadgroup_load:threadgroup) -> 0x008c(device_store) [r0l,r0h] slot=6 dist=0 alu=0 wait=0x008c (severity=high)
 
 INSTRUCTION COUNTS: probe (applegpu_g15s)
   source: examples/03_threadgroup_barrier/kernel.metal

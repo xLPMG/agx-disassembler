@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from agx_disasm.flatbuffers import FlatBuffer
 from agx_disasm.macho import (
     CPU_TYPE_AIR64,
     CPU_TYPE_APPLEGPU,
@@ -282,6 +283,12 @@ class MachoTests(unittest.TestCase):
             self.assertEqual(kernels[0].arch, "applegpu_g15s")
             self.assertIn("__GPU_LD_MD", kernels[0].metadata_sections)
             self.assertIn("__descriptor", kernels[0].metadata_sections)
+            self.assertIn("__descriptor", kernels[1].metadata_sections)
+            # Reversed AIRP descriptors in __descriptor must pair by kernel name, not position.
+            desc0_name = FlatBuffer(kernels[0].metadata_sections["__descriptor"]).root_table().read_table(3).read_string(0)
+            desc1_name = FlatBuffer(kernels[1].metadata_sections["__descriptor"]).root_table().read_table(3).read_string(0)
+            self.assertEqual(desc0_name, "alpha")
+            self.assertEqual(desc1_name, "beta")
             self.assertEqual(kernels[1].name, "beta")
 
             with self.assertRaises(ValueError):

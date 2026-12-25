@@ -1618,26 +1618,20 @@ def _icmp_length(data: bytes, offset: int) -> Optional[int]:
 
 
 _ICMP_OP_TABLE: Dict[Tuple[bool, int, bool], str] = {
-    # (mode_flag_10b, op_code, inv): condition mnemonic.
-    # Verified empirically via probes.conditions (u32, i32, u16, i16, f32, f16).
+    # (mode_flag_10b, op_code, inv): empirically observed condition mnemonics.
+    # Verified via probes.conditions (u32, i32, u16, i16, f32, f16). Unobserved
+    # combinations (such as inverted integer ops) stay raw in ctrl instead of guessing.
     (False, 2, False): "fgt",
     (False, 3, False): "flt",
     (False, 4, False): "ugt",
-    (False, 4, True): "ule",
     (False, 5, False): "ult",
-    (False, 5, True): "uge",
     (False, 6, False): "sgt",
-    (False, 6, True): "sle",
     (False, 7, False): "slt",
-    (False, 7, True): "sge",
     (True, 0, False): "feq",
     (True, 0, True): "fne",
-    (True, 2, False): "fge",
     (True, 2, True): "fnge",
-    (True, 3, False): "fle",
     (True, 3, True): "fnle",
     (True, 7, False): "ieq",
-    (True, 7, True): "ine",
 }
 
 
@@ -2180,7 +2174,7 @@ G15S_OPCODES = (
         length=2,
         kind="other",
         summary="Performs no operation and appears as 2-byte alignment padding in the constant-program preamble.",
-        provenance="probes.metadata (_agc.main.constant_program trailing 0600 alignment padding)",
+        provenance="probes.metadata (preamble_empty, tg_1024b: trailing 0600 alignment padding in the constant-program preamble)",
     ),
     OpcodeSpec(
         name="wait",
@@ -2189,7 +2183,7 @@ G15S_OPCODES = (
         length=2,
         kind="sync",
         summary="Waits for one or more asynchronous operations tagged with scoreboard slots 1 through 6 to complete.",
-        provenance="probes.atomics (atomic_ret_hp92, atomic_wait_hp90_a4/hp90_a5/hp92_a5/hp94_a3: each 06xx follows a device_atomic whose result stays parked in spill slot sN across pop_exec, and byte 1 = 1 << (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6) + probes.mpp_large (mm128x64_sg4_f32/f16/bf16: 06f0, 060c, 064c after device_store runs before else_icmp; device_store carries no slot field, so the producers these waits drain are unverified)",
+        provenance="probes.atomics (atomic_ret_hp92, atomic_wait_hp90_a4, atomic_wait_hp90_a5, atomic_wait_hp92_a5, atomic_wait_hp94_a3: each 06xx follows a device_atomic whose result stays parked in spill slot sN across pop_exec, and byte 1 = 1 << (s + 1) for that atomic's producer slot s = bits 73-75: s = 1..6 give 0604, 0608, 0610, 0620, 0640, 0680, so byte-1 bits 2-7 wait on slots 1-6) + probes.mpp_large (mm128x64_sg4_f32, mm128x64_sg4_f16, mm128x64_sg4_bf16: 06f0, 060c, 064c after device_store runs before else_icmp; device_store carries no slot field, so the producers these waits drain are unverified)",
         decode_operands=_decode_wait_operands,
     ),
     OpcodeSpec(
@@ -2199,7 +2193,7 @@ G15S_OPCODES = (
         length=_get_sr_length,
         kind="alu",
         summary="Reads a hardware special register (e.g., thread ID, threadgroup ID, or lane ID) into a 16-bit or 32-bit general-purpose register, tagging the result with a scoreboard slot.",
-        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_dispatch_tptg, sr_quad_is_first vs sr_simd_is_first: byte 1 = 0x94/0x95 for active_thread_index_in_quad/active_thread_index_in_simdgroup, sr_simd_is_first_div, sr_active_count_add1, sr_active_count_div: uniform atomic_fetch_add(1u) elects 0x95 == 0 to add 0x97 and returns prev plus 0x95 per active lane; sr_half_pack_lo vs sr_half_pack_hi: bit 18 = dst.half for 16-bit dst, 0 = l, 1 = h, also read as r2h by iadd and threadgroup_store in probes.control_flow barrier_tg and probes.metadata tg_4096b) + probes.control_flow + probes.mma + probes.high_regs (get_sr_lo vs get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd) + probes.atomics (atomic_ret_hp92, atomic_noret_hp96, atomic_wait_hp90_a4: bit 60 on the 8-byte form selects r64+ dst, consumed as r93 by the following imad); result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers of the destination wait on (probes.basic sr_slots_1_6: slots 1-6 are waited on by iadd bit 12 and device_store bits 12-17; sr_all6_slots: icmpsel byte-7 bits 61-63 wait on slots 5 and 6; sr_lane_id, sr_sg_id, sr_tgit_x: zext_u16 zeroes only the high half so the following device_store waits on bit 12 for slot 1; sr_icmp_6b and probes.atomics tg_atomic_u32: 6-byte icmp byte-5 bits 45-47 wait on slot 1; probes.atomics atomic_ret_hp92, atomic_wait_hp*: 10-byte icmp byte-7 bits 61-63 wait on slots 1-5); result fields 6-7 never occur, so the rule rejects them; bits 37-40 of the 8-byte tail are compiler hints with unverified function",
+        provenance="probes.basic (sr_tid_*, sr_tgit_*, sr_tgid_*, sr_sg_id, sr_lane_id, sr_tptg_x, sr_dispatch_tptg, sr_quad_is_first, sr_simd_is_first, sr_simd_is_first_div, sr_active_count_add1, sr_active_count_div, sr_half_pack_lo, sr_half_pack_hi, sr_slots_1_6, sr_all6_slots, sr_icmp_6b: byte 1 = 0x94/0x95/0x97 for active_thread_index_in_quad, active_thread_index_in_simdgroup, and active_thread_count_in_simdgroup; bit 18 = dst.half for 16-bit dst) + probes.control_flow (barrier_tg) + probes.metadata (tg_4096b) + probes.mma + probes.high_regs (get_sr_lo, get_sr_hi: bits 22/23 = r16+/r32+ dst, consumed as r48 by iadd) + probes.atomics (atomic_ret_hp92, atomic_noret_hp96, atomic_wait_hp90_a4, tg_atomic_u32: bit 60 on the 8-byte form selects r64+ dst, consumed as r93 by the following imad); result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers of the destination wait on (verified across slots 1-6 by iadd, device_store, 6-byte and 10-byte icmp, and icmpsel waits); result fields 6-7 never occur, so the rule rejects them; bits 37-40 of the 8-byte tail are compiler hints with unverified function",
         decode_operands=_decode_get_sr_operands,
     ),
     OpcodeSpec(
@@ -2209,7 +2203,7 @@ G15S_OPCODES = (
         length=_mov_gpr_length,
         kind="alu",
         summary="Asynchronously loads a 32-bit per-thread spill/local slot s(64 * bank + slot) into a general-purpose register (r0 through r95), using scoreboard slots for synchronization.",
-        provenance="probes.mpp_large (mm128x64_sg4_f16: bitop lut0xc with bit 37 spills values to s3..s24 and mov reloads them into GPRs, with bit 60 on the 8-byte form selecting r64+ dst such as 4c8e090100400010/5c90090100000010 reloading s7/s8 into r68/r69 for the following mma acc.f32) + probes.high_regs (mov_gpr_hi: reloads spilled values from s0..s100 into GPRs for the final imad chain; mov_zero_hi has no spill space and no such loads) + probes.atomics (every device_atomic old value is read back from its sN return slot: s0 in dev_atomic_*/atomic_simple/atomic_idx_reg, s4/s5 in atomic_ret_hp92 while GPRs r64..r92 stay live untouched, s16 in atomic_ret_hp96, s101 in atomic_ret_hp100; bit 60 loads into r64+ as verified by atomic_wait_hp90_a4 where cc86498500200010 writes r92 read by the following iadd) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers from s4:s5 and s6:s7); byte 1 has bit 7 set and names half-slot 0..127 inside the 64-word spill bank, odd byte-1 values never occur on 32-bit loads, and byte 3 & 7 == 6 with bit 20 set is get_sr; result slot: bits 29-31 plus one name the scoreboard slot that readers of the destination wait on (probes.atomics mov_slot_chain_a2..a7: the xor that reads a load with field 0..5 sets bit 45/46/47/61/62/63 for slot 1..6; mov_slot_icmp: icmp byte-7 bits 61-63 = 6 after field 5; probes.high_regs mov_gpr_hi: imad bits 12-17 wait on slot 2..6 after field 1..5); release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source slot waits on (probes.atomics mov_slot_chain_a2..a7: mov s0, 0x0 after field 0 waits on slot 1 with bits 29-31, and bitop lut0x0 s0 after field 1..5 sets bit 46/47/61/62/63 for slot 2..6), field 6 means no release slot, and field 7 is get_sr; 8-byte forms wait on scoreboard slots (probes.atomics atomic_wait_hp*: read-backs of producer slot s = 1..3 set bit 44 + s, and s = 4..6 set bit 57 + s); spill bank: bits 33-36 (bank[0..3]), bits 42-43 (bank[4..5]), and bit 48 (bank[6]) select the 64-word spill bank s(64 * bank + slot), matching spill_bytes // 4 across banks 0 through 64 in mov_local_off, mov_local_on, atomic_bank_hp127, atomic_bank_hp254, and atomic_bank_arr256..arr4096; bits 18, 21, 27, and 28, result fields 6-7, release field 7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
+        provenance="probes.mpp_large (mm128x64_sg4_f16: bitop lut0xc with bit 37 spills values to s3..s24 and mov reloads them into GPRs, with bit 60 on the 8-byte form selecting r64+ dst such as 4c8e090100400010/5c90090100000010 reloading s7/s8 into r68/r69 for the following mma acc.f32) + probes.high_regs (mov_gpr_hi, mov_zero_hi: reloads spilled values from s0..s100 into GPRs while mov_zero_hi has no spill space and no such loads) + probes.atomics (dev_atomic_*, atomic_simple, atomic_idx_reg, atomic_ret_hp92, atomic_ret_hp96, atomic_ret_hp100, atomic_wait_hp*, mov_local_off, mov_local_on, mov_slot_chain_a2, mov_slot_chain_a3, mov_slot_chain_a4, mov_slot_chain_a5, mov_slot_chain_a6, mov_slot_chain_a7, mov_slot_icmp, atomic_bank_hp127, atomic_bank_hp254, atomic_bank_arr256, atomic_bank_arr1024, atomic_bank_arr2048, atomic_bank_arr4096: reads back device_atomic old values from spill slots across banks 0 through 64 matching spill_bytes // 4, with bit 60 loading r64+ dst) + probes.metadata (buf_with_const_u32, preamble_const_expr: constant_program reads constant buffer pointers); byte 1 has bit 7 set and names half-slot 0..127 inside the 64-word spill bank, odd byte-1 values never occur on 32-bit loads, and byte 3 & 7 == 6 with bit 20 set is get_sr; result slot: bits 29-31 plus one name the scoreboard slot (1-6) that readers wait on; release slot: bits 20, 25, and 26 (bit 20 lowest) plus one name the scoreboard slot that the next writer of the source slot waits on, field 6 means no release slot, and field 7 is get_sr; 8-byte forms wait on scoreboard slots (bits 45-47 for slots 1-3, bits 61-63 for slots 4-6); spill bank: bits 33-36 (bank[0..3]), bits 42-43 (bank[4..5]), and bit 48 (bank[6]); bits 18, 21, 27, and 28, result fields 6-7, release field 7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -2219,7 +2213,7 @@ G15S_OPCODES = (
         length=_mov_gpr_length,
         kind="alu",
         summary="Asynchronously loads a 16-bit per-thread spill/local half-slot s(64 * bank + slot)l/h into a general-purpose half-register, using scoreboard slots for synchronization.",
-        provenance="probes.mpp_large (mm128x64_sg4_f16/bf16: e4a455a200000010 loads s18l into r94h via bit 60; mm128x64_sg4_f32: 448e1862 r4l, s7l and 54ba4004 r21l, s29l; mm64x128_sg4_f32: 04800400 r0h, s0l) + probes.atomics (atomic_old_u16_ll/hh/lh/hl/pack_hh verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half: 048009a6 r0l, s0l, 148109a6 r1l, s0h, 04800da6 r0h, s0l, 04810da6 r0h, s0h, 14810da6 r1h, s0h); unified 16-bit spill-load mov (byte 3 bit 0 clear, get_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard, r64+ bit 60, and 7-bit spill-bank fields of the 32-bit spill-load mov; bits 21, 27, and 28, result fields 6-7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
+        provenance="probes.mpp_large (mm128x64_sg4_f16, mm128x64_sg4_bf16, mm128x64_sg4_f32, mm64x128_sg4_f32: e4a455a200000010 loads s18l into r94h via bit 60, 448e1862 r4l, s7l, 54ba4004 r21l, s29l, 04800400 r0h, s0l) + probes.atomics (atomic_old_u16_ll, atomic_old_u16_hh, atomic_old_u16_lh, atomic_old_u16_hl, atomic_old_u16_pack_hh: verify byte 3 & 7 == 6 with byte-2 bit 20 clear and the full 2x2 half-select truth table for bit 18 = dst.half and bit 8 = src.half); unified 16-bit spill-load mov (byte 3 bit 0 clear, get_sr takes precedence when (bit 20, bits 25-26) == 0b111), sharing the scoreboard, r64+ bit 60, and 7-bit spill-bank fields of the 32-bit spill-load mov; bits 21, 27, and 28, result fields 6-7, and 8-byte tail bits 32, 41, 44, and 49-59 never occur, so the rule rejects them; bits 19 and 37-40 are compiler hints with unverified function",
         decode_operands=_decode_mov_gpr_operands,
     ),
     OpcodeSpec(
@@ -2259,7 +2253,7 @@ G15S_OPCODES = (
         length=4,
         kind="alu",
         summary="Computes a compact 4-byte bitwise logic operation (AND, XOR, or an unverified variant) on two 16-bit or 32-bit general-purpose registers.",
-        provenance="probes.int_alu (int_reg_diff, bitop_imm_and_regs, alu_high_regs)",
+        provenance="probes.atomics (dev_atomic_u32, atomic_bank_arr256, atomic_bank_arr1024, atomic_bank_arr2048, atomic_bank_arr4096)",
         decode_operands=_decode_bitop4_operands,
     ),
     OpcodeSpec(
@@ -2269,7 +2263,7 @@ G15S_OPCODES = (
         length=4,
         kind="alu",
         summary="Computes a compact 4-byte bitwise logic operation (OR or an unverified variant) on two 16-bit or 32-bit general-purpose registers.",
-        provenance="probes.int_alu (int_reg_diff, bitop_imm_and_regs)",
+        provenance="probes.int_alu (int_reg_diff) + probes.atomics (dev_atomic_u32) + probes.mpp_large (k0_64x32_sg4_f16)",
         decode_operands=_decode_bitop4_operands,
     ),
     OpcodeSpec(
@@ -2309,7 +2303,7 @@ G15S_OPCODES = (
         length=14,
         kind="mem",
         summary="Issues an asynchronous scalar or vector load (16-bit or 32-bit elements, up to four components) from threadgroup memory into general-purpose registers, with an optional 11-bit constant byte offset.",
-        provenance="probes.mma (tg_ld_f16, tg_ld_f32, tg_ld_f16x4, mem_tg_variants, sg_load_f16_tg: layout key 0x24 selects half2; bits 72-74 plus one encode scoreboard producer slot 1-6, verified against consumer waits in mem_tg_variants, sg_load_f16_tg, and probes.metadata tg_128b) + probes.basic (mem_const_off: layout key 0x64 selects float2, and bits 77-87 encode an 11-bit constant byte offset)" + _EXT_SLOT_WAITS,
+        provenance="probes.mma (tg_ld_f16, tg_ld_f32, tg_ld_f16x4, mem_tg_variants, sg_load_f16_tg: layout key 0x24 selects half2; bits 72-74 plus one encode scoreboard producer slot 1-6) + probes.metadata (tg_128b) + probes.basic (mem_const_off: layout key 0x64 selects float2, and bits 77-87 encode an 11-bit constant byte offset)" + _EXT_SLOT_WAITS,
         decode_operands=_decode_tg_load_operands,
     ),
     OpcodeSpec(
@@ -2359,7 +2353,7 @@ G15S_OPCODES = (
         length=_float_alu_length,
         kind="alu",
         summary="Computes floating-point addition, multiplication, fused multiply-add, or precision conversion (32-bit, mixed 16-bit, or bfloat16, with float immediate, uniform, negate, abs, and saturate forms).",
-        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1/2, f32_ops_diff, fimm_values) + probes.convert (f32_to_f16, f16_to_f32, f32_to_bf16) + probes.math (f32_min_max_clamp, f32_sfu_ops) + probes.conditions (early_ret_eq, u32_reg_lt, i32_reg_eq) + probes.metadata (gpr_high, gpr_mid, buf_with_const_u32, buf_with_const_struct, preamble_const_load_2) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32_to_bf16); 6-byte non-ffma and 8-byte ffma forms pack wait slots 1-6 in high bits of the last byte, while 8-byte 2-source forms use the 6-bit tail bitmask (bits 45-47 and 61-63)",
+        provenance="probes.basic (fadd_rr, fsub_rr, fmul_rr, ffma_rrr, fadd_imm_1, fadd_imm_2, f32_ops_diff, fimm_values, fimm_s1s2_modifiers) + probes.convert (f32_to_f16, f16_to_f32, f32_to_bf16) + probes.fcmp (f32_min_max_clamp) + probes.math (f32_sfu_ops) + probes.conditions (early_ret_eq, u32_reg_lt, i32_reg_eq) + probes.metadata (gpr_high, gpr_mid, buf_with_const_u32, buf_with_const_struct, preamble_const_load_2) + probes.mpp_large (coop_64x128_sg4_f16, mm128x64_sg4_bf16: bit 23 = +32 dst, bit 34 = dst.half, bit 44 = +64 dst, bit 40 = +64 s0, byte-6 bit 6 = f32_to_bf16); 6-byte non-ffma and 8-byte ffma forms pack wait slots 1-6 in high bits of the last byte, while 8-byte 2-source forms use the 6-bit tail bitmask (bits 45-47 and 61-63)",
         decode_operands=_decode_f32_alu_operands,
     ),
     OpcodeSpec(
@@ -2479,7 +2473,7 @@ G15S_OPCODES = (
         length=_icmp_length,
         kind="alu",
         summary="Compares two 16-bit or 32-bit integer or floating-point operands and updates a predicate used by subsequent execution-mask instructions, with an optional scoreboard-slot wait.",
-        provenance="probes.control_flow (early_return, loop_dynamic_short/long, loop_two_sequential, loop_nested) + probes.mpp_large (byte 2 0x2a/0x2b) + probes.conditions (u32/i32/u16/i16/f32/f16 ops, imm8, b2 bit 20, b0 bit 4 invert, s1 file bit); byte-5 bits 45-47 (6-byte form) and byte-7 bits 61-63 (10-byte form) name one scoreboard slot (1-6) to wait on before the compare (probes.basic sr_icmp_6b, probes.atomics tg_atomic_u32, atomic_ret_hp92, atomic_wait_hp*, mov_slot_icmp)",
+        provenance="probes.control_flow (early_return, loop_dynamic_short, loop_dynamic_long, loop_two_sequential, loop_nested) + probes.mpp_large (mm128x64_sg4_f32: byte 2 0x2a/0x2b) + probes.conditions (u32_*, i32_*, u16_*, i16_*, f32_*, f16_reg_cmp, u32_imm_hi8, icmp_half_regs: 11 empirically observed compare ops, imm8 with bit 20 = imm[7], b0 bit 4 invert, s1 file bit); byte-5 bits 45-47 (6-byte form) and byte-7 bits 61-63 (10-byte form) name one scoreboard slot (1-6) to wait on before the compare (probes.basic sr_icmp_6b, probes.atomics tg_atomic_u32, atomic_ret_hp92, atomic_wait_hp*, mov_slot_icmp)",
         decode_operands=_decode_icmp_operands,
     ),
     OpcodeSpec(
@@ -2489,7 +2483,7 @@ G15S_OPCODES = (
         length=_icmpsel_length,
         kind="alu",
         summary="Computes an integer or floating-point minimum or maximum in the 6-byte form, or performs an integer or floating-point compare-and-select (or predicate update) across up to four operands in the 8-byte, 10-byte, and 14-byte forms, with an optional scoreboard-slot wait.",
-        provenance="probes.int_alu (min_u32, max_u32, select_u32, int_u_and_imm, i32_to_u16_clamp, gpr_base_imm, gpr_base_u16_idx) + probes.fcmp (f32_cmp_ops, f32_min_max_clamp, f16_min_max_select, f32_select, cmpsel_variants: cmp_byte bits 0-2 select fmax/fmin/umax/umin/smax/smin in 6-byte forms and float/int compare predicates in 8/10/14-byte forms; byte 2 bit 1 selects 32-bit vs 16-bit dst with byte 0 bit 3 = dst.half, byte 2 bits 6-7 = r16+/r32+, file_byte bits 0/2/4 = +64 on s0/s1/dst, cmp_byte bit 3 = s0.half, bit 4 = s1.half or imm[0], bit 5 = spill dst sN, bit 7 = s0 uniform; byte 2 bit 2 clear selects fimm8 on s2/s3; byte 0 & 0xf == 0xa with byte 2 & 7 == 3 updates predicate without writing a GPR as verified in probes.conditions u32_two_preds and probes.mpp_large) + probes.basic (sr_quad_is_first, sr_simd_is_first, sr_all6_slots); byte-5 bits 45-47 (6-byte form) and byte-7 bits 61-63 (8- and 10-byte forms) name one scoreboard slot (1-6) to wait on before reading operands",
+        provenance="probes.int_alu (min_u32, max_u32, select_u32, int_u_and_imm, i32_to_u16_clamp, gpr_base_imm, gpr_base_u16_idx) + probes.fcmp (f32_cmp_ops, f32_min_max_clamp, f16_min_max_select, f32_select, cmpsel_variants: cmp_byte bits 0-2 select fmax/fmin/umax/umin/smax/smin in 6-byte forms and float/int compare predicates in 8/10/14-byte forms; byte 2 bit 1 selects 32-bit vs 16-bit dst with byte 0 bit 3 = dst.half, byte 2 bits 6-7 = r16+/r32+, file_byte bits 0/2/4 = +64 on s0/s1/dst, cmp_byte bit 3 = s0.half, bit 4 = s1.half or imm[0], bit 5 = spill dst sN, bit 7 = s0 uniform; byte 2 bit 2 clear selects fimm8 on s2/s3) + probes.conditions (u32_two_preds: byte 0 & 0xf == 0xa with byte 2 & 7 == 3 updates predicate without writing a GPR) + probes.mpp_large (mm128x64_sg4_f16, mm128x64_sg4_f32) + probes.basic (sr_quad_is_first, sr_simd_is_first, sr_all6_slots); byte-5 bits 45-47 (6-byte form) and byte-7 bits 61-63 (8- and 10-byte forms) name one scoreboard slot (1-6) to wait on before reading operands",
         decode_operands=_decode_icmpsel_operands,
     ),
     OpcodeSpec(
@@ -2541,7 +2535,7 @@ G15S_OPCODES = (
         length=4,
         kind="sync",
         summary="Flips the active lanes of the structured control-flow execution mask for an else branch; per-thread mask stack semantics are unverified.",
-        provenance="probes.mma (coop_8, t_coop_load)",
+        provenance="probes.mma (coop_8, mpp_matmul_8_32_direct) + probes.high_regs (mov_imm32_b18_lo, mov_imm32_b18_hi, mov_imm32_b18_flag)",
         decode_operands=_decode_exec_icmp_operands,
     ),
     OpcodeSpec(

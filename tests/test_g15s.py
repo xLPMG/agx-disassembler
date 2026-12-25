@@ -104,7 +104,7 @@ class G15sIsaTests(unittest.TestCase):
             "09051c0100c0"  # f32_alu fadd32 6B
             "09b1140180c0"  # f32_alu fadd32.imm 6B
             "09011e05810802c0"  # f32_alu ffma32 8B
-            "10031802"  # f16_alu 4B
+            "10031802"  # synthetic 4B f16_alu fadd16 r1l, r1h, r1l
             "10031c0200c0"  # f16_alu fadd16 6B
             "10021e03810400c0"  # f16_alu ffma16 8B
             "9f015600020800a81705"  # iadd 10B
@@ -149,9 +149,26 @@ class G15sIsaTests(unittest.TestCase):
             ],
         )
         self.assertEqual(res.instructions[4].operands, "fadd16 r1l, r1h, r1l")
+        self.assertEqual(res.instructions[4].writes, (reg_r(1, width=16, half="l"),))
         self.assertEqual(
             res.instructions[4].reads,
             (reg_r(1, width=16, half="h"), reg_r(1, width=16, half="l")),
+        )
+        self.assertEqual(res.instructions[5].operands, "fadd16 r1l, r1h, r1l")
+        self.assertEqual(res.instructions[5].writes, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(
+            res.instructions[5].reads,
+            (reg_r(1, width=16, half="h"), reg_r(1, width=16, half="l")),
+        )
+        self.assertEqual(res.instructions[6].operands, "ffma16 r1l, r1l, r1h, r2l")
+        self.assertEqual(res.instructions[6].writes, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(
+            res.instructions[6].reads,
+            (
+                reg_r(1, width=16, half="l"),
+                reg_r(1, width=16, half="h"),
+                reg_r(2, width=16, half="l"),
+            ),
         )
         self.assertEqual(res.instructions[5].operands, "fadd16 r1l, r1h, r1l")
         self.assertEqual(res.instructions[6].operands, "ffma16 r1l, r1l, r1h, r2l")
@@ -535,7 +552,7 @@ class G15sIsaTests(unittest.TestCase):
             "9ca00a0000000000"  # mov_imm32 r73, 0x20 (b19 = +64)
             "84e00a000e000000"  # mov_imm32 r72l, 0x3e0 (b19 = +64, 16-bit dst)
             "0cad4a2c14046909"  # mov_imm32 r80, 0x2d2d2d2d (b19 + b22 = +80)
-            "a4f80e0018080200"  # mov_imm32 r74h, 0x5678 (b18 + b19 combined)
+            "a4f80e0018080200"  # synthetic: combined b18 + b19 mov_imm32 r74h, 0x5678
             "6cb20b32080891012080"  # mov_imm32 r70, 0x32323232 (bit 16 -> 10B form)
             "0e000000"
         )
@@ -605,28 +622,28 @@ class G15sIsaTests(unittest.TestCase):
         self.assertIsNone(G15S_ISA.match(bytes.fromhex("9ca01a0000000000"), 0))
 
     def test_device_atomic_return_value_index_and_op_fields(self) -> None:
-        # probes.atomics: the old value returns in r(64 + byte3), val is bits 47-53, idx bits 55-61.
+        # probes.atomics: the old value returns in spill slot sN, val is bits 47-53, idx bits 55-61.
         stream = (
-            "6711541000802f00004204002000"  # atomic_ret_hp96: add r80, val=r95, idx=imm(0x4), slot 1
-            "6711546500000100004200002000"  # atomic_ret_hp100: add r101, val=r2, idx=imm(0x0)
-            "6701560000808182010200006002"  # atomic_val_lane_w: add r64, val=r3 (q.w), idx=r5
-            "6711540000008181010200006002"  # atomic_val_exception: add r64, val=r2, idx=r3
+            "6781541000802f00004800002000"  # atomic_ret_hp96: add s16, val=r95, idx=imm(0x0), slot 4
+            "6711546500000100004200002000"  # atomic_ret_hp100: add s101, val=r2, idx=imm(0x0)
+            "6701560000808182010200006002"  # atomic_val_lane_w: add s0, val=r3 (q.w), idx=r5
+            "6711540000008181010200006002"  # atomic_val_exception: add s0, val=r2, idx=r3
             "6701560000000081000200006402"  # atomic_op_cas_u32: cas reads desired r0, expected r1
             "6701560000008080000200007a02"  # atomic_op_min_u32
             "6701560000008080014000006002"  # atomic_noret: no producer slot
-            "67115400008001e2044200000000"  # atomic_imm_off_20000: unverified large-offset form
+            "67115400008001e2044200000000"  # atomic_imm_off_20000: large-offset form
             "6701560000008040000200006002"  # synthetic: unverified addr mode bits 62-63 = 0b01
             "0e000000"
         )
         res = _decode_hex(stream)
         self.assertEqual(res.unknown_bytes, 0)
         insts = res.instructions
-        self.assertEqual(insts[0].operands, "add s16, val=r95, base=u0:u1, idx=imm(0x4)")
+        self.assertEqual(insts[0].operands, "add s16, val=r95, base=u0:u1, idx=imm(0x0)")
         self.assertEqual(insts[0].reads, (reg_r(95), reg_u(0, width=64)))
         self.assertEqual(insts[0].writes, (reg_s(16),))
-        self.assertEqual(insts[0].immediates, (Immediate(value=4, width=21),))
+        self.assertEqual(insts[0].immediates, (Immediate(value=0, width=21),))
         assert insts[0].sync is not None
-        self.assertEqual(insts[0].sync.producer_slot, 1)
+        self.assertEqual(insts[0].sync.producer_slot, 4)
         self.assertEqual(insts[1].operands, "add s101, val=r2, base=u0:u1, idx=imm(0x0)")
         self.assertEqual(insts[1].reads[0], reg_r(2))
         self.assertEqual(insts[1].writes, (reg_s(101),))
@@ -841,8 +858,8 @@ class G15sIsaTests(unittest.TestCase):
             "0b0000c2"  # mov r64, 0x0: slot 6 (atomic_val_exception)
             "0b000002"  # mov r64, 0x0 without a wait
             "9f015604030810e81605"  # iadd r2, r2, r2: slot 6 (bit 17)
-            "e7105400010321001d0000901100"  # device_store: slot 1 (bit 12)
-            "e7205408010721001d0000901100"  # device_store: slot 2 (bit 13)
+            "e710540001072100110000901100"  # device_store: slot 1 (bit 12, atomic_wait_hp94_a3)
+            "e720541800000000178000900000"  # device_store: slot 2 (bit 13, sr_all6_slots)
             "0e000000"
         )
         res = _decode_hex(stream)
@@ -1004,20 +1021,24 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[9].reads, (reg_r(78, width=64),))
 
     def test_fimm_and_extra_special_registers(self) -> None:
+        # Exact compiler bytes from probes.basic (fimm_values, fimm_f16_values, sr_*).
         stream = (
-            "0981140188c0"  # fadd32.imm r0, 0.015625, r0
-            "0985140180c0"  # fadd32.imm r0, 0.0625, r0
-            "0989140180c0"  # fadd32.imm r0, 0.125, r0
-            "09a1140180c0"  # fadd32.imm r0, 0.5, r0
-            "09b1140180c0"  # fadd32.imm r0, 1.0, r0
-            "09b1140188c0"  # fadd32.imm r0, 1.0625, r0
-            "09b9140180c0"  # fadd32.imm r0, 1.5, r0
-            "09c1140180c0"  # fadd32.imm r0, 2.0, r0
-            "09c9140180c0"  # fadd32.imm r0, 3.0, r0
-            "09ff140188c0"  # fadd32.imm r0, 31.0, r0
-            "09b11c0180c0"  # fadd32.imm r0, -1.0, r0
-            "09c11d0180c0"  # fmul32.imm r0, -2.0, r0
-            "10b01c0280c0"  # fadd16.imm r1l, -1.0, r1l
+            "2981048188c0"  # fadd32.imm r2, 0.015625, r0 (fimm_values)
+            "498544818000"  # fadd32.imm r20, 0.0625, r0 (fimm_values)
+            "298944818000"  # fadd32.imm r18, 0.125, r0 (fimm_values)
+            "09a144818000"  # fadd32.imm r16, 0.5, r0 (fimm_values)
+            "e9b104818000"  # fadd32.imm r14, 1.0, r0 (fimm_values)
+            "c9b104818800"  # fadd32.imm r12, 1.0625, r0 (fimm_values)
+            "a9b904818000"  # fadd32.imm r10, 1.5, r0 (fimm_values)
+            "89c104818000"  # fadd32.imm r8, 2.0, r0 (fimm_values)
+            "69c904818000"  # fadd32.imm r6, 3.0, r0 (fimm_values)
+            "49ff04818800"  # fadd32.imm r4, 31.0, r0 (fimm_values)
+            "29b10c818000"  # fadd32.imm r2, -1.0, r0 (fimm_values)
+            "09c11d018000"  # fmul32.imm r0, -2.0, r0 (fimm_values)
+            "58a0048080c0"  # fadd16.imm r5h, 0.5, r0l (fimm_f16_values)
+            "48b004808000"  # fadd16.imm r4h, 1.0, r0l (fimm_f16_values)
+            "50b804808000"  # fadd16.imm r5l, 1.5, r0l (fimm_f16_values)
+            "40c01c008000"  # fadd16.imm r4l, -2.0, r0l (fimm_f16_values)
             "04a71006"  # get_sr r0l, tgit_linear
             "04a81006"  # get_sr r0l, dispatch_tptg.x
             "14a91006"  # get_sr r1l, dispatch_tptg.y
@@ -1043,7 +1064,10 @@ class G15sIsaTests(unittest.TestCase):
             31.0,
             -1.0,
             -2.0,
-            -1.0,
+            0.5,
+            1.0,
+            1.5,
+            -2.0,
         ]
         for idx, expected in enumerate(expected_fvals):
             self.assertEqual(len(insts[idx].immediates), 1)
@@ -1051,52 +1075,56 @@ class G15sIsaTests(unittest.TestCase):
             self.assertTrue(imm.is_float)
             self.assertEqual(imm.float_value, expected)
             self.assertNotIn("fimm(", insts[idx].operands)
-        self.assertEqual(insts[4].operands, "fadd32.imm r0, 1.0, r0")
-        self.assertEqual(insts[9].operands, "fadd32.imm r0, 31.0, r0")
-        self.assertEqual(insts[10].operands, "fadd32.imm r0, -1.0, r0")
+        self.assertEqual(insts[4].operands, "fadd32.imm r14, 1.0, r0")
+        self.assertEqual(insts[9].operands, "fadd32.imm r4, 31.0, r0")
+        self.assertEqual(insts[10].operands, "fadd32.imm r2, -1.0, r0")
         self.assertEqual(insts[11].operands, "fmul32.imm r0, -2.0, r0")
-        self.assertEqual(insts[12].operands, "fadd16.imm r1l, -1.0, r1l")
-        self.assertEqual(insts[13].operands, "r0l, tgit_linear")
-        self.assertEqual(insts[14].operands, "r0l, dispatch_tptg.x")
-        self.assertEqual(insts[15].operands, "r1l, dispatch_tptg.y")
-        self.assertEqual(insts[16].operands, "r2l, dispatch_tptg.z")
-        self.assertEqual(insts[17].operands, "r0l, active_thread_index_in_quad")
-        self.assertEqual(insts[18].operands, "r0l, active_thread_index_in_simdgroup")
-        self.assertEqual(insts[19].operands, "r0l, active_thread_count_in_simdgroup")
+        self.assertEqual(insts[12].operands, "fadd16.imm r5h, 0.5, r0l")
+        self.assertEqual(insts[15].operands, "fadd16.imm r4l, -2.0, r0l")
+        self.assertEqual(insts[16].operands, "r0l, tgit_linear")
+        self.assertEqual(insts[17].operands, "r0l, dispatch_tptg.x")
+        self.assertEqual(insts[18].operands, "r1l, dispatch_tptg.y")
+        self.assertEqual(insts[19].operands, "r2l, dispatch_tptg.z")
+        self.assertEqual(insts[20].operands, "r0l, active_thread_index_in_quad")
+        self.assertEqual(insts[21].operands, "r0l, active_thread_index_in_simdgroup")
+        self.assertEqual(insts[22].operands, "r0l, active_thread_count_in_simdgroup")
 
     def test_icmp_and_exec_icmp_conditions(self) -> None:
-        # Verified vectors from probes.conditions (applegpu_g15s).
+        # Verified vectors from probes.conditions (applegpu_g15s), plus explicit unverified checks.
         stream = (
-            "0a0d2380060087020000"  # icmp ieq p0, u6, 0x0
-            "0a03230d060007020000"  # icmp ieq p0, r1, u6
-            "0a833305060007c00000"  # icmp ieq p0, r1, r2 (byte 2 0x33)
-            "0a832385060007c00000"  # icmp ieq p0, r1, r2 (b3 high bit set, GPR not imm)
-            "0a83228505c0"          # icmp ult p0, r1, r2
-            "0a83228504c0"          # icmp ugt p0, r1, r2
-            "0a83228507c0"          # icmp slt p0, r1, r2
-            "0a83228506c0"          # icmp sgt p0, r1, r2
-            "1a0d22808702"          # icmp sge p0, u6, 0x0 (b0 bit 4 invert)
-            "0a03220d0502"          # icmp ult p0, r1, u6 (6B uniform s1)
-            "0a83228415c2"          # icmp ult p0, r1, 0x5 (imm8 lsb in byte 4 bit 4)
-            "0a033b80060007c20000"  # icmp ieq p0, r1, 0x80 (imm8 msb in byte 2 bit 4)
-            "0a033bfe060017c20000"  # icmp ieq p0, r1, 0xff
-            "0a82228215c0"          # icmp ult p0, r1l, r1h (16-bit half-reg s1)
-            "0a832385060000c00000"  # icmp feq p0, r1, r2
-            "1a832385060000c00000"  # icmp fne p0, r1, r2
-            "0a83228503c0"          # icmp flt p0, r1, r2
-            "1a832385060003c00000"  # icmp fnle p0, r1, r2
-            "0a83228502c0"          # icmp fgt p0, r1, r2
-            "1a832385060002c00000"  # icmp fnge p0, r1, r2
-            "0a0c2381060080020000"  # unverified uniform bool form (kept raw)
-            "6a08238006001c020000"  # unverified b0_hi=6 / cmp_byte=0x1c (kept raw)
-            "0f055401"              # if_icmp if
-            "0f055421"              # if_icmp if.not
-            "0f05541a"              # if_icmp loop_push
-            "0f05540d"              # unverified if_icmp mode (kept raw)
-            "8f045402"              # while_icmp while
-            "8f045422"              # while_icmp while.not
-            "0f040419"              # else_icmp (kept raw)
-            "0e000000"              # stop
+            "0a0d2380060087020000"  # 0: icmp ieq p0, u6, 0x0
+            "0a03230d060007020000"  # 1: icmp ieq p0, r1, u6
+            "0a833305060007c00000"  # 2: icmp ieq p0, r1, r2 (byte 2 0x33)
+            "0a832385060007c00000"  # 3: icmp ieq p0, r1, r2 (b3 high bit set, GPR not imm)
+            "0a83228505c0"          # 4: icmp ult p0, r1, r2
+            "0a83228504c0"          # 5: icmp ugt p0, r1, r2
+            "0a83228507c0"          # 6: icmp slt p0, r1, r2
+            "0a83228506c0"          # 7: icmp sgt p0, r1, r2
+            "1a0d22808702"          # 8: synthetic unobserved inverted integer icmp (kept raw)
+            "0a03220d0502"          # 9: icmp ult p0, r1, u6 (6B uniform s1)
+            "0a83228415c2"          # 10: icmp ult p0, r1, 0x5 (imm8 lsb in byte 4 bit 4)
+            "0a8d3380060007020000"  # 11: icmp ieq p0, r6, 0x80 (u32_imm_hi8, imm8 msb in byte 2 bit 4)
+            "0a8d33fe060017020000"  # 12: icmp ieq p0, r6, 0xff (u32_imm_hi8)
+            "0a82228215c0"          # 13: icmp ult p0, r1l, r1h (16-bit half-reg s1)
+            "0a832385060000c00000"  # 14: icmp feq p0, r1, r2
+            "1a832385060000c00000"  # 15: icmp fne p0, r1, r2
+            "0a83228503c0"          # 16: icmp flt p0, r1, r2
+            "1a832385060003c00000"  # 17: icmp fnle p0, r1, r2
+            "0a83228502c0"          # 18: icmp fgt p0, r1, r2
+            "1a832385060002c00000"  # 19: icmp fnge p0, r1, r2
+            "0a8822920380"          # 20: icmp flt p0, r4l, r9l (f16_reg_cmp)
+            "0a882392060000000000"  # 21: icmp feq p0, r4l, r9l (f16_reg_cmp)
+            "1a083b12060002000000"  # 22: icmp fnge p0, r4l, r9l (f16_reg_cmp)
+            "0a0c2381060080020000"  # 23: unverified uniform bool form (kept raw)
+            "6a08238006001c020000"  # 24: unverified b0_hi=6 / cmp_byte=0x1c (kept raw)
+            "0f055401"              # 25: if_icmp if
+            "0f055421"              # 26: if_icmp if.not
+            "0f05541a"              # 27: if_icmp loop_push
+            "0f05540d"              # 28: unverified if_icmp mode (kept raw)
+            "8f045402"              # 29: while_icmp while
+            "8f045422"              # 30: while_icmp while.not
+            "0f040419"              # 31: else_icmp (kept raw)
+            "0e000000"              # 32: stop
         )
         res = _decode_hex(stream)
         self.assertEqual(res.unknown_bytes, 0)
@@ -1110,11 +1138,11 @@ class G15sIsaTests(unittest.TestCase):
             ("icmp", "ugt", "ugt p0, r1, r2"),
             ("icmp", "slt", "slt p0, r1, r2"),
             ("icmp", "sgt", "sgt p0, r1, r2"),
-            ("icmp", "sge", "sge p0, u6, 0x0"),
+            ("icmp", "", "p1, u6, 0x0"),
             ("icmp", "ult", "ult p0, r1, u6"),
             ("icmp", "ult", "ult p0, r1, 0x5"),
-            ("icmp", "ieq", "ieq p0, r1, 0x80"),
-            ("icmp", "ieq", "ieq p0, r1, 0xff"),
+            ("icmp", "ieq", "ieq p0, r6, 0x80"),
+            ("icmp", "ieq", "ieq p0, r6, 0xff"),
             ("icmp", "ult", "ult p0, r1l, r1h"),
             ("icmp", "feq", "feq p0, r1, r2"),
             ("icmp", "fne", "fne p0, r1, r2"),
@@ -1122,6 +1150,9 @@ class G15sIsaTests(unittest.TestCase):
             ("icmp", "fnle", "fnle p0, r1, r2"),
             ("icmp", "fgt", "fgt p0, r1, r2"),
             ("icmp", "fnge", "fnge p0, r1, r2"),
+            ("icmp", "flt", "flt p0, r4l, r9l"),
+            ("icmp", "feq", "feq p0, r4l, r9l"),
+            ("icmp", "fnge", "fnge p0, r4l, r9l"),
             ("icmp", "", "p0, u6l, 0x1"),
             ("icmp", "", "p6, r4h, 0x1"),
             ("if_icmp", "if", "if ctrl=0x15405"),
@@ -1224,8 +1255,8 @@ class G15sIsaTests(unittest.TestCase):
             "02014e800612"                  # 13: smax r80, r0, 0x0 (6B +64 dst, mm128x64_sg4_f32)
             "1a870385820805202080"          # 14: icmpsel.ult p1, r3, r2, r4l, 0x0 (predicate-only, u32_two_preds)
             "b2030f8083022602208000080000"  # 15: icmpsel.sgt s11, r1, 0x0, r1, 0x0 (spill-dst, mm128x64_sg4_f16)
-            "a707560802188620"              # 16: u16_to_f32 r4, r6l (conv_cross_width)
-            "2707540b0214b0080300"          # 17: f32_to_u16 r5h, r5 (conv_cross_width)
+            "a70756040204a420"              # 16: u16_to_f32 r2, r1l (conv_cross_width)
+            "270754020204b0080300"          # 17: f32_to_u16 r1l, r1 (conv_cross_width)
             "af005417020402463000"          # 18: rcp r11h, r1l (f16_math_ops)
             "2f0054030202ac600600"          # 19: trunc r1h, r0h (sfu_f16_hi)
             "a705560403004e04"              # 20: fls r2, r0 (clz_u32)
@@ -1276,12 +1307,12 @@ class G15sIsaTests(unittest.TestCase):
         self.assertEqual(insts[14].writes, ())
         self.assertEqual(insts[14].reads, (reg_r(3), reg_r(2), reg_r(4, width=16, half="l")))
         self.assertEqual(insts[15].writes, (reg_s(11),))
-        self.assertEqual(insts[16].operands, "u16_to_f32 r4, r6l")
-        self.assertEqual(insts[16].reads, (reg_r(6, width=16, half="l"),))
-        self.assertEqual(insts[16].writes, (reg_r(4),))
-        self.assertEqual(insts[17].operands, "f32_to_u16 r5h, r5")
-        self.assertEqual(insts[17].reads, (reg_r(5),))
-        self.assertEqual(insts[17].writes, (reg_r(5, width=16, half="h"),))
+        self.assertEqual(insts[16].operands, "u16_to_f32 r2, r1l")
+        self.assertEqual(insts[16].reads, (reg_r(1, width=16, half="l"),))
+        self.assertEqual(insts[16].writes, (reg_r(2),))
+        self.assertEqual(insts[17].operands, "f32_to_u16 r1l, r1")
+        self.assertEqual(insts[17].reads, (reg_r(1),))
+        self.assertEqual(insts[17].writes, (reg_r(1, width=16, half="l"),))
         self.assertEqual(insts[18].operands, "rcp r11h, r1l")
         self.assertEqual(insts[18].reads, (reg_r(1, width=16, half="l"),))
         self.assertEqual(insts[18].writes, (reg_r(11, width=16, half="h"),))

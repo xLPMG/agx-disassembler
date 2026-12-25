@@ -1,5 +1,5 @@
 ; preamble=_agc.main.constant_program bytes=64 active=14 padding=50 coverage=100.0%
-0000  03000700020000006000              bitop         lut0xc r0l, r0l, r0l
+0000  03000700020000006000              bitop         lut0xc r0l, r0l
 000a  0e000000                          stop
 ; ... 50 bytes nop (0x0600) padding ...
 
@@ -22,15 +22,15 @@ BLOCK LIVENESS:
   BB_0x0040: peak_half=4 peak_regs=2 | live_in=[none] | live_out=[none]
 
 SCOREBOARD / STALL SUMMARY:
-  async_producers=2 wait_points=2 barriers=0 max_in_flight=1 high_stalls=3
+  async_producers=2 wait_points=2 barriers=0 max_in_flight=1 high_stalls=2
 
 BLOCK STALLS:
-  BB_0x0040: async=2 waits=2 barriers=0 max_in_flight=1 min_dist=0 avg_dist=0.7 high_stalls=3
+  BB_0x0040: async=2 waits=2 barriers=0 max_in_flight=1 min_dist=0 avg_dist=0.7 high_stalls=2
 
 ASYNC DEPENDENCIES:
   0x0040(get_sr:move) -> 0x0044(device_load) [r1l,r1h] slot=1 dist=0 alu=0 wait=0x0044 (severity=high)
-  0x0044(device_load:device) -> 0x0052(f32_alu) [r0l,r0h] dist=0 alu=0 wait=0x0052 (severity=high)
-  0x0040(get_sr:move) -> 0x0058(device_store) [r1l,r1h] slot=1 dist=2 alu=0 wait=0x0044 (severity=high)
+  0x0044(device_load:device) -> 0x0052(f32_alu) [r0l,r0h] slot=6 dist=0 alu=0 wait=0x0052 (severity=high)
+  0x0040(get_sr:move) -> 0x0058(device_store) [r1l,r1h] slot=1 dist=2 alu=0 wait=0x0044 (severity=none)
 
 INSTRUCTION COUNTS: probe (applegpu_g15s)
   source: examples/01_add_const/kernel.metal

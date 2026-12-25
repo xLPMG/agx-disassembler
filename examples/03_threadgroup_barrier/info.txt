@@ -26,6 +26,6 @@ metadata:
   attributes:
     uint tgit
     uint tid
-  stats: total=273660, backend=74770
+  stats: total=173667, backend=43249
   sections: __GPU_ARCH_LD_MD, __GPU_LD_MD, __GPU_METADATA, __GPU_REMARKS_MD, __GPU_STATS_MD, __descriptor, __metallib, __reflection
 preamble: active=14B total=64B padding=50B unknown=0B

@@ -217,7 +217,7 @@
         "barrier_scope": "",
         "is_async_producer": true,
         "is_barrier": false,
-        "producer_slot": null,
+        "producer_slot": 6,
         "raw_sync_bits": 1089,
         "release_slot": null,
         "unverified_bits": 1088,
@@ -275,9 +275,11 @@
         "raw_sync_bits": 192,
         "release_slot": null,
         "unverified_bits": 0,
-        "wait_count": 1,
-        "wait_mask": 6,
-        "wait_slots": []
+        "wait_count": null,
+        "wait_mask": 64,
+        "wait_slots": [
+          6
+        ]
       },
       "writes": [
         {
@@ -426,39 +428,146 @@
     "stats": [
       {
         "name": "total",
-        "value": 160230
+        "value": 162245
       },
       {
         "name": "backend",
-        "value": 38775
+        "value": 38994
       }
     ],
     "threadgroup_memory_bytes": 0,
     "uniform_reg_count": 4,
     "unverified_fields": {
       "__GPU_LD_MD.f0": {
-        "f18": 1,
-        "f29": 1,
-        "f38": 8,
-        "f39": 2,
-        "f40": 92,
-        "f43": 92,
-        "f5": 36
+        "f18": {
+          "kind": "u8",
+          "max_bytes": 1,
+          "offset": 31,
+          "raw_hex": "01",
+          "value": 1
+        },
+        "f29": {
+          "kind": "inline_bytes",
+          "max_bytes": 15,
+          "offset": 16,
+          "raw_hex": "010000000000000000000000000000"
+        },
+        "f38": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 44,
+          "raw_hex": "08000000",
+          "target": 196
+        },
+        "f39": {
+          "kind": "u8",
+          "max_bytes": 1,
+          "offset": 15,
+          "raw_hex": "02",
+          "value": 2
+        },
+        "f40": {
+          "kind": "indirect_offset",
+          "max_bytes": 7,
+          "offset": 8,
+          "raw_hex": "5c000000000000",
+          "target": 244
+        },
+        "f43": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 4,
+          "raw_hex": "5c000000",
+          "target": 240
+        },
+        "f5": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 36,
+          "raw_hex": "24000000",
+          "target": 216
+        }
       },
       "__GPU_LD_MD.f3": {
-        "f3": 1
+        "f3": {
+          "kind": "u8",
+          "max_bytes": 1,
+          "offset": 7,
+          "raw_hex": "01",
+          "value": 1
+        }
       },
       "__GPU_METADATA.f0": {
-        "f10": 132,
-        "f12": 132,
-        "f13": 132,
-        "f15": 1,
-        "f16": 1,
-        "f26": 60,
-        "f27": 52,
-        "f29": 60,
-        "f6": 132,
-        "f8": 132
+        "f10": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 24,
+          "raw_hex": "84000000",
+          "target": 280
+        },
+        "f12": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 20,
+          "raw_hex": "84000000",
+          "target": 276
+        },
+        "f13": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 16,
+          "raw_hex": "84000000",
+          "target": 272
+        },
+        "f15": {
+          "kind": "u8",
+          "max_bytes": 1,
+          "offset": 55,
+          "raw_hex": "01",
+          "value": 1
+        },
+        "f16": {
+          "kind": "u8",
+          "max_bytes": 1,
+          "offset": 54,
+          "raw_hex": "01",
+          "value": 1
+        },
+        "f26": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 12,
+          "raw_hex": "3c000000",
+          "target": 196
+        },
+        "f27": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 8,
+          "raw_hex": "34000000",
+          "target": 184
+        },
+        "f29": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 4,
+          "raw_hex": "3c000000",
+          "target": 188
+        },
+        "f6": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 32,
+          "raw_hex": "84000000",
+          "target": 288
+        },
+        "f8": {
+          "kind": "indirect_offset",
+          "max_bytes": 4,
+          "offset": 28,
+          "raw_hex": "84000000",
+          "target": 284
+        }
       }
     },
     "uses_dynamic_threadgroup_memory": false
@@ -474,17 +583,9 @@
         "kind": "alu",
         "mnemonic": "bitop",
         "offset": 0,
-        "operands": "lut0xc r0l, r0l, r0l",
+        "operands": "lut0xc r0l, r0l",
         "raw": "03000700020000006000",
         "reads": [
-          {
-            "count": 1,
-            "file": "r",
-            "half": "l",
-            "index": 0,
-            "text": "r0l",
-            "width": 16
-          },
           {
             "count": 1,
             "file": "r",
@@ -523,9 +624,7 @@
     "start_offset": 0,
     "symbol_name": "_agc.main.constant_program",
     "total_bytes": 64,
-    "uniforms_written": [
-      "r0l"
-    ],
+    "uniforms_written": [],
     "unknown_bytes": 0
   },
   "scoreboard": {
@@ -536,7 +635,7 @@
         "avg_distance": 0.6666666666666666,
         "barrier_count": 0,
         "block_start": 64,
-        "high_stall_count": 3,
+        "high_stall_count": 2,
         "max_in_flight": 1,
         "min_distance": 0,
         "wait_points": 2
@@ -575,7 +674,7 @@
         "loop_carried": false,
         "producer_mnemonic": "device_load",
         "producer_offset": 68,
-        "producer_slot": null,
+        "producer_slot": 6,
         "registers": [
           "r0l",
           "r0h"
@@ -600,11 +699,11 @@
           "r1l",
           "r1h"
         ],
-        "severity": "high",
+        "severity": "none",
         "wait_offset": 68
       }
     ],
-    "high_stall_count": 3,
+    "high_stall_count": 2,
     "loop_summaries": [],
     "max_in_flight": 1,
     "total_async_producers": 2,

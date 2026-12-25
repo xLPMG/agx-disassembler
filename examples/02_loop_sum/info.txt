@@ -26,6 +26,6 @@ metadata:
     [2] constant read uint count size=4 @ u6
   attributes:
     uint tid
-  stats: total=281757, backend=85097
+  stats: total=169934, backend=48040
   sections: __GPU_ARCH_LD_MD, __GPU_LD_MD, __GPU_METADATA, __GPU_REMARKS_MD, __GPU_STATS_MD, __descriptor, __metallib, __reflection
 preamble: active=14B total=64B padding=50B unknown=0B

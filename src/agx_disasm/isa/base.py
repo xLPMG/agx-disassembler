@@ -460,30 +460,44 @@ def derive_profile(
     arch: str,
     provenance: str,
     overrides: Sequence[OpcodeSpec] = (),
+    unverified_rules: Sequence[str] = (),
+    unverified_provenance: str = "",
 ) -> IsaProfile:
     """Layer a related architecture's ISA profile on top of a verified base profile.
 
     Override rules are placed ahead of the inherited base rules so they win under
     first-match-wins ordering. Every inherited rule keeps its base provenance with
-    ``"; <arch>: <provenance>"`` appended so cross-generation verification stays explicit.
+    ``"; <arch>: <provenance>"`` appended (or ``"; <arch>: <unverified_provenance>"``
+    for rules listed in ``unverified_rules``, e.g., MPP-only rules not covered by
+    offline non-MPP cross-compilation).
 
     Args:
-        base: Verified profile whose rules are inherited (e.g. ``applegpu_g15s``).
-        arch: Derived architecture name (e.g. ``applegpu_g16s``).
+        base: Verified profile whose rules are inherited (e.g., ``applegpu_g15s``).
+        arch: Derived architecture name (e.g., ``applegpu_g16s``).
         provenance: Reproducible check verifying the inherited rules on ``arch``.
         overrides: Architecture-specific rules that take precedence over ``base`` rules.
+        unverified_rules: Optional rule names inherited from ``base`` without
+            verification on ``arch``.
+        unverified_provenance: Provenance suffix applied to ``unverified_rules``.
 
     Returns:
         New :class:`IsaProfile` for ``arch`` with ``base.alignment``.
 
     Raises:
-        ValueError: If ``arch`` equals ``base.arch`` or ``provenance`` is empty.
+        ValueError: If ``arch`` equals ``base.arch``, ``provenance`` is empty, or
+            ``unverified_rules`` is given without ``unverified_provenance``.
     """
     if arch == base.arch:
         raise ValueError(f"Derived profile arch must differ from base arch {base.arch!r}")
     if not provenance:
         raise ValueError(f"Derived profile {arch!r} must specify provenance")
+    unverified_set = set(unverified_rules)
+    if unverified_set and not unverified_provenance:
+        raise ValueError(
+            f"Derived profile {arch!r} specifies unverified_rules without unverified_provenance"
+        )
     opcodes: List[OpcodeSpec] = list(overrides)
     for spec in base.opcodes:
-        opcodes.append(replace(spec, provenance=f"{spec.provenance}; {arch}: {provenance}"))
+        suffix = unverified_provenance if spec.name in unverified_set else provenance
+        opcodes.append(replace(spec, provenance=f"{spec.provenance}; {arch}: {suffix}"))
     return IsaProfile(arch=arch, opcodes=tuple(opcodes), alignment=base.alignment)

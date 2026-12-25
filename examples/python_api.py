@@ -35,7 +35,7 @@ from agx_disasm import (
 SAMPLE_G15S_TEXT = bytes.fromhex(
     "1ca01006"                      # get_sr r1, tid.x
     "6710440000012000510100404600"  # device_load reg=r0, base=u0:u1, idx=r1
-    "09b1140180c0"                  # f32_alu fadd32.imm r0, fimm(0x58), r0
+    "09b1140180c0"                  # f32_alu fadd32.imm r0, 1.0, r0 (raw fimm8 0x30)
     "e700540001012100110000901100"  # device_store reg=r0, base=u2:u3, idx=r1
     "0e000000"                      # stop
 )

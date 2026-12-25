@@ -15,7 +15,7 @@ METADATA:
     [2] count (constant) @ u6
 
 DATAFLOW:
-  peak_regs=3 (peak_half=6)  max_gpr=r2  def_use_edges=22
+  peak_regs=3 (peak_half=6)  max_gpr=r2  def_use_edges=26
   uniforms_read=u0..u3, u6
   special_regs=tid.x
 

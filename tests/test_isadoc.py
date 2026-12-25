@@ -1,9 +1,13 @@
 """Unit tests for the generated Markdown ISA reference."""
 
+import importlib
 from pathlib import Path
+import pkgutil
+import re
 import unittest
 from unittest import mock
 
+import probes
 from agx_disasm.cfg import build_cfg
 from agx_disasm.dataflow import analyze_dataflow
 from agx_disasm.decoder import decode
@@ -167,6 +171,109 @@ class IsaDocTests(unittest.TestCase):
     def test_every_base_rule_has_a_summary(self) -> None:
         for spec in G15S_ISA.opcodes:
             self.assertTrue(spec.summary.strip(), f"Rule {spec.name!r} is missing a summary")
+
+    def test_all_provenance_probe_citations_resolve_to_real_probes(self) -> None:
+        real_probes: dict[str, set[str]] = {}
+        for module_info in sorted(pkgutil.iter_modules(probes.__path__), key=lambda m: m.name):
+            fam = f"probes.{module_info.name}"
+            mod = importlib.import_module(fam)
+            if hasattr(mod, "PROBES"):
+                real_probes[fam] = set(mod.PROBES.keys())
+
+        non_probe_identifiers = {
+            "slot_waits",
+            "spill_bytes",
+            "producer_slot",
+            "layout_key",
+            "idx_kind",
+            "scale_code",
+            "constant_program",
+            "f32_alu",
+            "f16_alu",
+            "mov_imm32",
+            "device_load",
+            "device_store",
+            "device_atomic",
+            "threadgroup_load",
+            "threadgroup_store",
+            "local_load",
+            "local_store",
+            "simd_reduce",
+            "simd_shuffle",
+            "jmp_exec_any",
+            "jmp_exec_none",
+            "if_icmp",
+            "while_icmp",
+            "else_icmp",
+            "pop_exec",
+            "bitop_unary",
+            "shift_extr",
+            "iadd_isub",
+            "imad_imul",
+            "exec_ctrl",
+            "alu_17",
+            "alu_17_ext",
+            "get_sr",
+            "loop_push",
+            "src_a",
+            "src_c",
+            "f32_to_bf16",
+            "u32_to_f32",
+            "f16_to_f32",
+            "f32_to_f16",
+            "i16_to_i32",
+            "u16_to_f32",
+            "f32_to_u16",
+            "cmp_byte",
+            "file_byte",
+            "active_thread_index_in_simdgroup",
+            "active_thread_index_in_quad",
+            "active_thread_count_in_simdgroup",
+            "b0_hi",
+        }
+        all_arches = ("applegpu_g15s", "applegpu_g15g", "applegpu_g15d", "applegpu_g16g", "applegpu_g16s")
+        for arch in all_arches:
+            profile = get_isa(arch)
+            for spec in profile.opcodes:
+                # Check every 'probes.<family>' reference resolves to a real probe family.
+                for fam_match in re.finditer(r"probes\.([a-z0-9_]+)", spec.provenance):
+                    fam = f"probes.{fam_match.group(1)}"
+                    self.assertIn(fam, real_probes, f"{arch} {spec.name!r} cites unknown family {fam!r}")
+                # Check parenthesized probe lists 'probes.<family> (a, b, c: ...)' resolve to real probes.
+                for list_match in re.finditer(r"(probes\.[a-z0-9_]+)\s*\(([^)]*)\)", spec.provenance):
+                    fam, inner = list_match.group(1), list_match.group(2)
+                    head = inner.split(":", 1)[0]
+                    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_*]*", head):
+                        if tok.endswith("*"):
+                            prefix = tok[:-1]
+                            self.assertTrue(
+                                any(p.startswith(prefix) for p in real_probes[fam]),
+                                f"{arch} {spec.name!r} cites unmatched wildcard {fam}:{tok}",
+                            )
+                        elif "_" in tok and tok not in non_probe_identifiers:
+                            self.assertIn(
+                                tok,
+                                real_probes[fam],
+                                f"{arch} {spec.name!r} cites nonexistent probe {fam}:{tok}",
+                            )
+
+    def test_corpus_matches_all_exported_probes(self) -> None:
+        expected: set[tuple[str, str]] = set()
+        for module_info in sorted(pkgutil.iter_modules(probes.__path__), key=lambda m: m.name):
+            fam = f"probes.{module_info.name}"
+            mod = importlib.import_module(fam)
+            if hasattr(mod, "PROBES"):
+                for name in mod.PROBES:
+                    expected.add((fam, name))
+
+        corpus = load_probe_corpus((REPO_ROOT / "docs" / "data" / "isa_probes.json").read_text(encoding="utf-8"))
+        actual = {(k.family, k.name) for k in corpus if k.arch == "applegpu_g15s"}
+        self.assertEqual(
+            actual,
+            expected,
+            f"docs/data/isa_probes.json out of sync with probes/: "
+            f"missing={sorted(expected - actual)}, extra={sorted(actual - expected)}",
+        )
 
     def test_committed_reference_is_up_to_date(self) -> None:
         corpus = load_probe_corpus((REPO_ROOT / "docs" / "data" / "isa_probes.json").read_text(encoding="utf-8"))
