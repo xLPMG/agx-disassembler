@@ -241,9 +241,10 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(by_pair[(0x04, 0x2A)].wait_offset, 0x2A)
         self.assertEqual(by_pair[(0x3E, 0x4C)].producer_slot, 6)
         self.assertEqual(by_pair[(0x3E, 0x4C)].wait_offset, 0x4C)
-        # All three prior async ops were drained before the barrier at 0x38.
+        # All prior loads/get_sr were drained before 0x38, leaving only 0x2a threadgroup_store pending.
         self.assertEqual(len(sb.barriers), 1)
-        self.assertEqual(sb.barriers[0].pending_async_count, 0)
+        self.assertEqual(sb.barriers[0].pending_async_count, 1)
+        self.assertEqual(sb.barriers[0].pending_domains, ("threadgroup",))
 
         # An untagged producer (mma, producer_slot=None) must not be drained by a slot-1 wait.
         mma_stream = (
@@ -393,6 +394,91 @@ class ScoreboardTests(unittest.TestCase):
         by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
         self.assertIsNone(by_pair[(0x00, 0x1A)].wait_offset)
         self.assertFalse(by_pair[(0x00, 0x1A)].has_explicit_wait)
+
+    def test_predicated_if_wait_does_not_drain_inactive_lanes(self) -> None:
+        # 0x00: device_load r0 (slot 6, 14B)
+        # 0x0e: if_icmp if p0 (4B, predicated without jmp_exec_none)
+        # 0x12:   wait slots=6 (2B, executes only on active lanes)
+        # 0x14: pop_exec n=1 (6B)
+        # 0x1a: device_store r0 (14B, no wait) -> inactive lanes never waited!
+        # 0x28: stop (4B)
+        stream_if = (
+            "6700440000012000510100404600"  # 0x00: device_load r0 (slot 6)
+            "0f055401"                      # 0x0e: if_icmp if p0
+            "0680"                          # 0x12: wait slots=6
+            "0f0604010000"                  # 0x14: pop_exec n=1
+            "e700540001012100110000901100"  # 0x1a: device_store r0 (no wait)
+            "0e000000"                      # 0x28: stop
+        )
+        sb_if = analyze_scoreboard(_decode_cfg(stream_if))
+        by_pair_if = {(d.producer_offset, d.consumer_offset): d for d in sb_if.dependencies}
+        self.assertIsNone(by_pair_if[(0x00, 0x1A)].wait_offset)
+        self.assertFalse(by_pair_if[(0x00, 0x1A)].has_explicit_wait)
+
+        # When BOTH `if` and `else` arms wait on slot 6, all lanes drained before 0x20.
+        stream_ie = (
+            "6700440000012000510100404600"  # 0x00: device_load r0 (slot 6)
+            "0f055401"                      # 0x0e: if_icmp if p0
+            "0680"                          # 0x12: wait slots=6
+            "0f040419"                      # 0x14: else_icmp
+            "0680"                          # 0x18: wait slots=6
+            "0f0604010000"                  # 0x1a: pop_exec n=1
+            "e700540001012100110000901100"  # 0x20: device_store r0 (no wait)
+            "0e000000"                      # 0x2e: stop
+        )
+        sb_ie = analyze_scoreboard(_decode_cfg(stream_ie))
+        by_pair_ie = {(d.producer_offset, d.consumer_offset): d for d in sb_ie.dependencies}
+        self.assertEqual(by_pair_ie[(0x00, 0x20)].wait_offset, 0x12)
+        self.assertTrue(by_pair_ie[(0x00, 0x20)].has_explicit_wait)
+        self.assertEqual(by_pair_ie[(0x00, 0x20)].severity, "high")
+
+    def test_standalone_wait_freezes_distance_and_charges_first_consumer_once(self) -> None:
+        # 0x00: device_load r0 (slot 6)
+        # 0x0e: wait slots=6           (0 ALU between producer and wait -> high stall)
+        # 0x10..0x20: 4x nop           (must NOT inflate distance past wait_offset)
+        # 0x18: device_store r0        (first consumer -> charged "high", dist=0, alu=0)
+        # 0x26: device_store r0        (second consumer -> already charged -> "none")
+        stream = (
+            "6700440000012000510100404600"  # 0x00: device_load r0 (slot 6)
+            "0680"                          # 0x0e: wait slots=6
+            "0600060006000600"              # 0x10..0x18: 4x nop
+            "e700540001012100110000901100"  # 0x18: device_store r0
+            "e700540001012100110000901100"  # 0x26: device_store r0
+            "0e000000"                      # 0x34: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        first = by_pair[(0x00, 0x18)]
+        second = by_pair[(0x00, 0x26)]
+        self.assertEqual((first.inst_distance, first.alu_between, first.wait_offset, first.severity), (0, 0, 0x0E, "high"))
+        self.assertEqual((second.inst_distance, second.alu_between, second.wait_offset, second.severity), (0, 0, 0x0E, "none"))
+        self.assertEqual(sb.high_stall_count, 1)
+
+    def test_untagged_mma_does_not_inflate_max_in_flight(self) -> None:
+        mma = "cf025400018407004a402400"  # mma mul.f32 r0..r1 (producer_slot=None)
+        stream = mma * 6 + "e700540000000000190100900800" + "0e000000"
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        self.assertEqual(sb.total_async_producers, 6)
+        self.assertEqual(sb.max_in_flight, 0)
+
+    def test_merge_entry_does_not_mix_same_iteration_distance_with_back_edge(self) -> None:
+        # Loop header 0x00 has a producer 0x00 feeding consumer 0x0e directly in the same
+        # iteration (dist=0) AND via back-edge 0x20 -> 0x00 (longer path).
+        # The merged witness at 0x0e must report dist=0 with loop_carried=False, not a hybrid.
+        rel_back = struct.pack("<q", -36)[:6].hex()  # 0x24 - 36 = 0x00
+        stream = (
+            "6700440000012000510100404600"  # 0x00: device_load r0 (slot 6)
+            "e700560001012100110000901100"  # 0x0e: device_store r0 (wait slot 6)
+            "09051c010000"                  # 0x1c: fadd32 r0, r2, r0
+            "0600"                          # 0x22: nop
+            f"0f0054{rel_back}00"           # 0x24: jmp_exec_any -> 0x00
+            "0e000000"                      # 0x2e: stop
+        )
+        sb = analyze_scoreboard(_decode_cfg(stream))
+        by_pair = {(d.producer_offset, d.consumer_offset): d for d in sb.dependencies}
+        dep = by_pair[(0x00, 0x0E)]
+        self.assertEqual(dep.inst_distance, 0)
+        self.assertFalse(dep.loop_carried)
 
 
 if __name__ == "__main__":

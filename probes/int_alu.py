@@ -733,4 +733,66 @@ kernel void probe(constant Params& p [[buffer(0)]],
 }
 """,
     ),
+    "bitop4_u32_ops": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint4* in [[buffer(0)]],
+                  device uint4* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint4 v = in[tid];
+    uint a = v.x;
+    uint b = v.y;
+    uint c = v.z;
+    uint d = v.w;
+    uint r0 = a & b;
+    uint r1 = a | b;
+    uint r2 = a ^ b;
+    uint r3 = c & d;
+    out[tid] = uint4(r0, r1, r2, r3);
+}
+""",
+    ),
+    "bitop4_u16_ops": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const ushort4* in [[buffer(0)]],
+                  device ushort4* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort4 v = in[tid];
+    ushort a = v.x, b = v.y, c = v.z, d = v.w;
+    ushort r0 = (a & b) | (c ^ d);
+    ushort r1 = (a | c) & (b ^ d);
+    ushort r2 = (a ^ d) | (b & c);
+    ushort r3 = (r0 ^ r1) & (r2 | a);
+    out[tid] = ushort4(r0, r1, r2, r3);
+}
+""",
+    ),
+    "imad_signed_vs_unsigned": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const int2* sin [[buffer(0)]],
+                  device const uint2* uin [[buffer(1)]],
+                  device const short2* s16in [[buffer(2)]],
+                  device const ushort2* u16in [[buffer(3)]],
+                  device long* sout [[buffer(4)]],
+                  device ulong* uout [[buffer(5)]],
+                  device int* m32out [[buffer(6)]],
+                  uint tid [[thread_position_in_grid]]) {
+    int2 s = sin[tid];
+    uint2 u = uin[tid];
+    short2 s16 = s16in[tid];
+    ushort2 u16 = u16in[tid];
+    sout[tid + 0u] = long(s.x) * long(s.y);
+    uout[tid + 0u] = ulong(u.x) * ulong(u.y);
+    sout[tid + 1u] = long(s.x) * long(s.y) + long(s.x);
+    uout[tid + 1u] = ulong(u.x) * ulong(u.y) + ulong(u.x);
+    m32out[tid + 0u] = int(s16.x) * int(s16.y) + s.x;
+    m32out[tid + 1u] = int(uint(u16.x) * uint(u16.y) + u.x);
+    m32out[tid + 2u] = int(s16.x) * int(u16.y) + s.x;
+    m32out[tid + 3u] = mulhi(s.x, s.y);
+    m32out[tid + 4u] = int(mulhi(u.x, u.y));
+}
+""",
+    ),
 }

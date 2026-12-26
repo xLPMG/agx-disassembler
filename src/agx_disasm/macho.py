@@ -7,9 +7,9 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
-from agx_disasm.flatbuffers import FlatBuffer
+from agx_disasm.flatbuffers import FlatBuffer, Table
 
 
 MACHO_MAGIC_64 = 0xFEEDFACF
@@ -206,22 +206,10 @@ def _validate_macho_header(blob: bytes) -> int:
     return ncmds
 
 
-def parse_macho_sections(blob: bytes) -> Dict[str, bytes]:
-    """Parse all section payloads from ``LC_SEGMENT_64`` commands in a 64-bit Mach-O blob.
-
-    Args:
-        blob: Raw little-endian 64-bit Mach-O bytes.
-
-    Returns:
-        Mapping from section name (e.g. ``__compute``, ``__text``) to raw section bytes.
-
-    Raises:
-        ValueError: If the header, load commands, or section extents are invalid,
-            or if duplicate section names appear.
-    """
+def _parse_macho_sections_by_pair(blob: bytes) -> Dict[Tuple[str, str], bytes]:
+    """Parse all ``(segname, sectname) -> payload`` entries from ``LC_SEGMENT_64`` commands."""
     ncmds = _validate_macho_header(blob)
-    by_name: Dict[str, list[tuple[str, bytes]]] = {}
-    seen_pairs: set[tuple[str, str]] = set()
+    pairs: Dict[Tuple[str, str], bytes] = {}
     offset = 32
     for cmd_index in range(ncmds):
         if offset + 8 > len(blob):
@@ -252,13 +240,32 @@ def parse_macho_sections(blob: bytes) -> Dict[str, bytes]:
                         f"Invalid section extent (name={name!r}, offset={sect_offset}, size={sect_size}, blob_len={len(blob)})"
                     )
                 pair = (segname, name)
-                if pair in seen_pairs:
+                if pair in pairs:
                     raise ValueError(f"Duplicate Mach-O section {pair!r}")
-                seen_pairs.add(pair)
-                if name not in by_name:
-                    by_name[name] = []
-                by_name[name].append((segname, blob[sect_offset : sect_offset + sect_size]))
+                pairs[pair] = blob[sect_offset : sect_offset + sect_size]
         offset += cmdsize
+    return pairs
+
+
+def parse_macho_sections(blob: bytes) -> Dict[str, bytes]:
+    """Parse all section payloads from ``LC_SEGMENT_64`` commands in a 64-bit Mach-O blob.
+
+    Args:
+        blob: Raw little-endian 64-bit Mach-O bytes.
+
+    Returns:
+        Mapping from section name (e.g. ``__compute``, ``__text``) to raw section bytes.
+
+    Raises:
+        ValueError: If the header, load commands, or section extents are invalid,
+            or if duplicate section names appear.
+    """
+    pairs = _parse_macho_sections_by_pair(blob)
+    by_name: Dict[str, List[Tuple[str, bytes]]] = {}
+    for (segname, name), payload in pairs.items():
+        if name not in by_name:
+            by_name[name] = []
+        by_name[name].append((segname, payload))
 
     sections: Dict[str, bytes] = {}
     for name, entries in by_name.items():
@@ -271,19 +278,29 @@ def parse_macho_sections(blob: bytes) -> Dict[str, bytes]:
 
 
 def parse_macho_symbols(blob: bytes) -> Dict[str, int]:
-    """Parse ``LC_SYMTAB`` symbol addresses for section 1 from a 64-bit Mach-O blob.
+    """Parse ``LC_SYMTAB`` symbol offsets in the ``__text`` section of a 64-bit Mach-O blob.
+
+    Resolves the 1-based section index and virtual address of ``(__TEXT, __text)`` (falling
+    back to section 1 when no ``__text`` section is present), ignores ``N_STAB`` debug
+    entries, requires ``N_SECT`` symbols, and subtracts the ``__text`` section base address.
 
     Args:
         blob: Raw little-endian 64-bit Mach-O bytes.
 
     Returns:
-        Mapping from symbol name to ``n_value`` address for symbols in section 1.
+        Mapping from symbol name to byte offset relative to the start of ``__text``.
 
     Raises:
-        ValueError: If the Mach-O header or ``LC_SYMTAB`` offsets are invalid.
+        ValueError: If the Mach-O header, segment commands, or ``LC_SYMTAB`` offsets are invalid.
     """
     ncmds = _validate_macho_header(blob)
-    symbols: Dict[str, int] = {}
+    text_sect_idx: Optional[int] = None
+    text_sect_addr = 0
+    fallback_text_idx: Optional[int] = None
+    fallback_text_addr = 0
+    sect_counter = 0
+
+    symtab_cmds: List[Tuple[int, int, int, int]] = []
     offset = 32
     for cmd_index in range(ncmds):
         if offset + 8 > len(blob):
@@ -293,7 +310,26 @@ def parse_macho_symbols(blob: bytes) -> Dict[str, int]:
             raise ValueError(
                 f"Invalid Mach-O load command size (cmd={cmd:#x}, cmdsize={cmdsize}, offset={offset})"
             )
-        if cmd == LC_SYMTAB:
+        if cmd == LC_SEGMENT_64:
+            if cmdsize < 72:
+                raise ValueError(f"Truncated LC_SEGMENT_64 at offset={offset}, cmdsize={cmdsize}")
+            nsects = struct.unpack_from("<I", blob, offset + 64)[0]
+            if cmdsize < 72 + 80 * nsects:
+                raise ValueError(f"LC_SEGMENT_64 too small for {nsects} sections at offset={offset}")
+            for sect_index in range(nsects):
+                sect_counter += 1
+                base = offset + 72 + 80 * sect_index
+                sectname = blob[base : base + 16].split(b"\0", 1)[0].decode("ascii", errors="replace")
+                segname = blob[base + 16 : base + 32].split(b"\0", 1)[0].decode("ascii", errors="replace")
+                sect_addr = struct.unpack_from("<Q", blob, base + 32)[0]
+                if sectname == "__text":
+                    if segname == "__TEXT" and text_sect_idx is None:
+                        text_sect_idx = sect_counter
+                        text_sect_addr = sect_addr
+                    elif fallback_text_idx is None:
+                        fallback_text_idx = sect_counter
+                        fallback_text_addr = sect_addr
+        elif cmd == LC_SYMTAB:
             if cmdsize < 24:
                 raise ValueError(f"Truncated LC_SYMTAB at offset={offset}, cmdsize={cmdsize}")
             symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", blob, offset + 8)
@@ -305,19 +341,41 @@ def parse_macho_symbols(blob: bytes) -> Dict[str, int]:
                 raise ValueError(
                     f"String table exceeds blob length (stroff={stroff}, strsize={strsize}, blob_len={len(blob)})"
                 )
-            for idx in range(nsyms):
-                n_strx, _n_type, n_sect, _n_desc, n_value = struct.unpack_from(
-                    "<IBBHQ", blob, symoff + 16 * idx
-                )
-                if n_strx >= strsize:
-                    raise ValueError(f"Symbol string index out of range (n_strx={n_strx}, strsize={strsize})")
-                end = blob.find(b"\0", stroff + n_strx, stroff + strsize)
-                if end == -1:
-                    end = stroff + strsize
-                name = blob[stroff + n_strx : end].decode("ascii", errors="replace")
-                if n_sect == 1 and name:
-                    symbols[name] = n_value
+            symtab_cmds.append((symoff, nsyms, stroff, strsize))
         offset += cmdsize
+
+    if text_sect_idx is not None:
+        target_sect = text_sect_idx
+        target_addr = text_sect_addr
+    elif fallback_text_idx is not None:
+        target_sect = fallback_text_idx
+        target_addr = fallback_text_addr
+    else:
+        target_sect = 1
+        target_addr = 0
+
+    symbols: Dict[str, int] = {}
+    for symoff, nsyms, stroff, strsize in symtab_cmds:
+        for idx in range(nsyms):
+            n_strx, n_type, n_sect, _n_desc, n_value = struct.unpack_from(
+                "<IBBHQ", blob, symoff + 16 * idx
+            )
+            if (n_type & 0xE0) != 0:
+                continue  # Skip N_STAB debug entries.
+            if (n_type & 0x0E) != 0x0E:
+                continue  # Require N_SECT symbol.
+            if n_strx >= strsize:
+                raise ValueError(f"Symbol string index out of range (n_strx={n_strx}, strsize={strsize})")
+            end = blob.find(b"\0", stroff + n_strx, stroff + strsize)
+            if end == -1:
+                end = stroff + strsize
+            name = blob[stroff + n_strx : end].decode("ascii", errors="replace")
+            if n_sect == target_sect and name:
+                if n_value < target_addr:
+                    raise ValueError(
+                        f"Symbol {name!r} address {n_value:#x} precedes __text base {target_addr:#x}"
+                    )
+                symbols[name] = n_value - target_addr
     return symbols
 
 
@@ -484,6 +542,15 @@ def _macho_object_end(blob: bytes, start: int) -> int:
         if cmd == LC_SEGMENT_64:
             if cmdsize < 72:
                 raise ValueError(f"Truncated LC_SEGMENT_64 at index={cmd_index}")
+            seg_fileoff, seg_filesize = struct.unpack_from("<QQ", sub, offset + 40)
+            if seg_filesize > 0:
+                seg_end = seg_fileoff + seg_filesize
+                if seg_end > len(sub):
+                    raise ValueError(
+                        f"Mach-O segment extent exceeds buffer (fileoff={seg_fileoff}, filesize={seg_filesize})"
+                    )
+                if seg_end > max_end:
+                    max_end = seg_end
             nsects = struct.unpack_from("<I", sub, offset + 64)[0]
             if cmdsize < 72 + 80 * nsects:
                 raise ValueError(f"Truncated LC_SEGMENT_64 sections at index={cmd_index}")
@@ -496,6 +563,15 @@ def _macho_object_end(blob: bytes, start: int) -> int:
                     )
                 if sect_offset + sect_size > max_end:
                     max_end = sect_offset + sect_size
+                reloff, nreloc = struct.unpack_from("<II", sub, base + 56)
+                if nreloc > 0:
+                    rel_end = reloff + 8 * nreloc
+                    if rel_end > len(sub):
+                        raise ValueError(
+                            f"Mach-O section relocations exceed buffer (reloff={reloff}, nreloc={nreloc})"
+                        )
+                    if rel_end > max_end:
+                        max_end = rel_end
         elif cmd == LC_SYMTAB:
             if cmdsize < 24:
                 raise ValueError(f"Truncated LC_SYMTAB at index={cmd_index}")
@@ -577,6 +653,103 @@ def _extract_name_from_reflection(refl_blob: bytes) -> str:
     return ""
 
 
+def _flatbuffer_reachable_end(blob: bytes, start: int) -> int:
+    """Compute a conservative lower bound on the byte extent of one FlatBuffer at ``start``.
+
+    Walks reachable tables, vtables, strings, and table vectors so embedded ASCII strings
+    containing ``AIRR`` or ``AIRP`` are skipped before searching for the next concatenated
+    FlatBuffer header.
+    """
+    sub_blob = blob[start:]
+    fb = FlatBuffer(sub_blob)
+    root = fb.root_table()
+    max_end = max(root.offset + root.table_size, root.vtable_offset + root.vtable_size)
+    visited: Set[int] = {root.offset}
+    queue: List[Table] = [root]
+
+    while queue:
+        tbl = queue.pop()
+        if tbl.offset + tbl.table_size > max_end:
+            max_end = tbl.offset + tbl.table_size
+        if tbl.vtable_offset + tbl.vtable_size > max_end:
+            max_end = tbl.vtable_offset + tbl.vtable_size
+
+        present = tbl.present_fields()
+        field_positions: List[Tuple[int, int]] = []
+        for fi in present:
+            pos = tbl.field_offset(fi)
+            if pos is not None:
+                field_positions.append((fi, pos))
+
+        for fi, pos in field_positions:
+            rel = pos - tbl.offset
+            if (rel % 4) != 0:
+                continue
+            next_offs: List[int] = [tbl.table_size]
+            for _fj, other_pos in field_positions:
+                if other_pos > pos:
+                    next_offs.append(other_pos - tbl.offset)
+            max_span = (tbl.offset + min(next_offs)) - pos
+            if max_span < 4:
+                continue
+            if max_span > 4 and any(b != 0 for b in sub_blob[pos + 4 : pos + max_span]):
+                continue
+            try:
+                uoff = tbl.read_u32(fi)
+            except ValueError:
+                continue
+            if uoff is None or uoff < 4 or (uoff % 4) != 0:
+                continue
+            target = pos + uoff
+            if target < tbl.offset + tbl.table_size or target >= len(sub_blob):
+                continue
+            if tbl.vtable_offset <= target < tbl.vtable_offset + tbl.vtable_size:
+                continue
+
+            matched_table = False
+            try:
+                child = tbl.read_table(fi)
+                if child is not None and child.table_size >= 4 and child.vtable_size >= 4:
+                    matched_table = True
+                    if child.offset not in visited:
+                        visited.add(child.offset)
+                        queue.append(child)
+            except ValueError:
+                pass
+            if matched_table:
+                continue
+
+            try:
+                vlen = tbl.read_vector_len(fi)
+            except ValueError:
+                continue
+            if vlen is None:
+                continue
+            if target + 4 + vlen <= len(sub_blob):
+                vec_end = target + 4 + vlen
+                if vec_end < len(sub_blob) and sub_blob[vec_end] == 0:
+                    vec_end += 1
+                if vec_end > max_end:
+                    max_end = vec_end
+            if vlen > 0 and target + 4 + 4 * vlen <= len(sub_blob):
+                try:
+                    vec_tables = tbl.read_vector_tables(fi)
+                    if len(vec_tables) == vlen:
+                        if target + 4 + 4 * vlen > max_end:
+                            max_end = target + 4 + 4 * vlen
+                        for vt in vec_tables:
+                            if vt.offset not in visited:
+                                visited.add(vt.offset)
+                                queue.append(vt)
+                except ValueError:
+                    pass
+
+    aligned_end = (max_end + 3) & ~3
+    if aligned_end > len(sub_blob):
+        aligned_end = len(sub_blob)
+    return start + aligned_end
+
+
 def _split_concatenated_flatbuffers(blob: bytes, ident: bytes) -> List[bytes]:
     if not blob:
         return []
@@ -587,8 +760,10 @@ def _split_concatenated_flatbuffers(blob: bytes, ident: bytes) -> List[bytes]:
             root_rel = struct.unpack_from("<I", blob, pos)[0]
             if 8 <= root_rel < len(blob) - pos:
                 try:
-                    FlatBuffer(blob[pos:]).root_table()
+                    end_pos = _flatbuffer_reachable_end(blob, pos)
                     starts.append(pos)
+                    pos = max(pos + 4, end_pos)
+                    continue
                 except ValueError:
                     pass
         pos += 4
@@ -628,15 +803,13 @@ def _pair_metadata_chunks(
     return result
 
 
-def _normalize_inner_metadata(inner_sections: Dict[str, bytes]) -> Dict[str, bytes]:
+def _normalize_inner_metadata(inner_pairs: Dict[Tuple[str, str], bytes]) -> Dict[str, bytes]:
     normalized: Dict[str, bytes] = {}
-    for sec_name in _INNER_METADATA_SECTIONS:
-        if sec_name in inner_sections:
-            normalized[sec_name] = inner_sections[sec_name]
-        else:
-            qualified = f"{sec_name},__compute"
-            if qualified in inner_sections:
-                normalized[sec_name] = inner_sections[qualified]
+    for (segname, sectname), payload in inner_pairs.items():
+        if segname in _INNER_METADATA_SECTIONS and segname not in normalized:
+            normalized[segname] = payload
+        elif sectname in _INNER_METADATA_SECTIONS and sectname not in normalized:
+            normalized[sectname] = payload
     return normalized
 
 
@@ -697,17 +870,24 @@ def _extract_outer_macho(
         )
 
     inner_objects = _split_compute_objects(outer_sections["__compute"])
-    parsed_inners: List[Tuple[Dict[str, bytes], Dict[str, int], Dict[str, bytes], str]] = []
+    parsed_inners: List[Tuple[bytes, Dict[str, int], Dict[str, bytes], str]] = []
     kernel_names: List[str] = []
 
     for idx, inner_blob in enumerate(inner_objects):
-        inner_sections = parse_macho_sections(inner_blob)
-        if "__text" not in inner_sections:
+        inner_pairs = _parse_macho_sections_by_pair(inner_blob)
+        text: Optional[bytes] = None
+        if ("__TEXT", "__text") in inner_pairs:
+            text = inner_pairs[("__TEXT", "__text")]
+        else:
+            for (_seg, sect), payload in inner_pairs.items():
+                if sect == "__text":
+                    text = payload
+                    break
+        if text is None:
             raise ValueError(
                 f"Missing '__text' section in __compute[{idx}] of {source_path!r} "
-                f"(sections={sorted(inner_sections)})"
+                f"(sections={sorted(inner_pairs)})"
             )
-        text = inner_sections["__text"]
         if not text:
             raise ValueError(f"Empty '__text' section in __compute[{idx}] of {source_path!r}")
 
@@ -724,11 +904,11 @@ def _extract_outer_macho(
                 f"(main_offset={main_offset}, text_len={len(text)})"
             )
 
-        inner_md = _normalize_inner_metadata(inner_sections)
+        inner_md = _normalize_inner_metadata(inner_pairs)
         kname = ""
         if "__GPU_LD_MD" in inner_md:
             kname = _extract_name_from_ld_md(inner_md["__GPU_LD_MD"])
-        parsed_inners.append((inner_sections, symbols, inner_md, kname))
+        parsed_inners.append((text, symbols, inner_md, kname))
         kernel_names.append(kname)
 
     refl_chunks = (
@@ -745,8 +925,7 @@ def _extract_outer_macho(
     paired_desc = _pair_metadata_chunks(desc_chunks, _extract_name_from_descriptor, kernel_names)
 
     kernels: List[KernelBinary] = []
-    for idx, (inner_sections, symbols, inner_md, kname) in enumerate(parsed_inners):
-        text = inner_sections["__text"]
+    for idx, (text, symbols, inner_md, kname) in enumerate(parsed_inners):
         main_offset = symbols["_agc.main"]
         md_map: Dict[str, bytes] = {}
         for key, payload in inner_md.items():
@@ -888,9 +1067,12 @@ def extract_kernels(
                 raise _air_only_error(path, mtlb_blobs)
             raise ValueError(f"No applegpu_* slice found in {str(path)!r}")
 
-        if lipo is None and not unknown_gpu_slices:
-            selected_arch = _select_gpu_arch(list(gpu_by_arch.keys()), arch, str(path))
-            return _extract_outer_macho(gpu_by_arch[selected_arch], selected_arch, str(path))
+        if lipo is None:
+            if arch is not None and arch in gpu_by_arch:
+                return _extract_outer_macho(gpu_by_arch[arch], arch, str(path))
+            if not unknown_gpu_slices:
+                selected_arch = _select_gpu_arch(list(gpu_by_arch.keys()), arch, str(path))
+                return _extract_outer_macho(gpu_by_arch[selected_arch], selected_arch, str(path))
 
         selected_arch, outer_blob = _extract_outer_blob_with_lipo(path, arch, lipo)
         return _extract_outer_macho(outer_blob, selected_arch, str(path))

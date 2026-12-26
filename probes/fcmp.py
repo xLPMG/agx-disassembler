@@ -134,4 +134,40 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "while_fcmp_fimm_vals": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device float* fbuf [[buffer(0)]],
+                  device half* hbuf [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float v = fbuf[tid];
+    while (v > 0.5f) { v -= 0.25f; }
+    while (v > 1.0625f) { v -= 0.25f; }
+    while (v > -1.0f) { v -= 0.25f; }
+    fbuf[tid] = v;
+    half h = hbuf[tid];
+    while (h > half(0.0h)) { h -= half(0.25h); }
+    while (h > half(1.0625h)) { h -= half(0.25h); }
+    while (h > half(-1.0h)) { h -= half(0.25h); }
+    hbuf[tid] = h;
+}
+""",
+    ),
+    "icmpsel_val_mods": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float4* in [[buffer(0)]],
+                  constant float& u0 [[buffer(1)]],
+                  device float4* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float4 v = in[tid];
+    bool c = (v.w > 0.0f);
+    float r0 = c ? (-v.x) : v.y;
+    float r1 = c ? v.x : (-v.y);
+    float r2 = c ? fabs(v.x) : (-fabs(v.y));
+    float r3 = c ? (-u0) : fabs(u0);
+    out[tid] = float4(r0, r1, r2, r3);
+}
+""",
+    ),
 }

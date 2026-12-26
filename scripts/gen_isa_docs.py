@@ -21,6 +21,7 @@ for extra in (REPO_ROOT / "src", REPO_ROOT, Path(__file__).resolve().parent):
 
 from agx_disasm.isadoc import ProbeKernel, dump_probe_corpus, load_probe_corpus, render_isa_markdown
 from agx_disasm.isasite import render_isa_site
+from agx_disasm.metadata import extract_metadata
 
 CORPUS_PATH = REPO_ROOT / "docs" / "data" / "isa_probes.json"
 DOC_PATH = REPO_ROOT / "docs" / "isa.md"
@@ -41,6 +42,7 @@ def collect_kernels(msl: str, no_cache: bool = False) -> List[ProbeKernel]:
         for name in sorted(module.PROBES):
             entry, source = module.PROBES[name]
             binary = compile_msl(source, entry=entry, msl=msl, name=name, no_cache=no_cache)
+            meta = extract_metadata(binary)
             kernels.append(
                 ProbeKernel(
                     family=family,
@@ -49,6 +51,9 @@ def collect_kernels(msl: str, no_cache: bool = False) -> List[ProbeKernel]:
                     arch=binary.arch,
                     sha256=binary.sha256,
                     main=binary.text[binary.main_offset :],
+                    gpr_count=meta.gpr_count,
+                    uniform_reg_count=meta.uniform_reg_count,
+                    spill_bytes=meta.spill_bytes,
                 )
             )
     return kernels

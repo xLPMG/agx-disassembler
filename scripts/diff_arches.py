@@ -37,7 +37,14 @@ from compile_cache import ARCHIVE_BIN, CACHE_DIR, cache_key, compile_msl_archive
 from agx_disasm.decoder import DecodeResult, decode, format_instruction
 from agx_disasm.isa import IsaProfile, get_isa
 from agx_disasm.macho import KernelBinary, extract_kernels
-from agx_disasm.metadata import decode_preamble, extract_metadata, metadata_to_dict, preamble_to_dict
+from agx_disasm.metadata import (
+    RegisterBoundsViolation,
+    check_register_bounds,
+    decode_preamble,
+    extract_metadata,
+    metadata_to_dict,
+    preamble_to_dict,
+)
 
 ARCHIVE_SRC = REPO_ROOT / "tools" / "archive.mm"
 PROBES_DIR = REPO_ROOT / "probes"
@@ -103,6 +110,7 @@ class SideResult:
     flat_metadata: Dict[str, object]
     preamble_unknown: int
     error: str = ""
+    reg_violations: Tuple[RegisterBoundsViolation, ...] = ()
 
 
 def _discover_families() -> List[str]:
@@ -318,8 +326,10 @@ def _analyze_binary(binary: KernelBinary, isa: Optional[IsaProfile]) -> SideResu
         return SideResult(None, None, {}, 0, f"{exc}; pass --decode-as ARCH for bring-up")
     try:
         result = decode(binary, isa=profile)
+        meta = extract_metadata(binary)
+        reg_violations = check_register_bounds(result, meta)
         flat: Dict[str, object] = {}
-        _flatten("md", metadata_to_dict(extract_metadata(binary)), flat)
+        _flatten("md", metadata_to_dict(meta), flat)
         preamble_unknown = 0
         preamble = decode_preamble(binary, isa=profile)
         if preamble is not None:
@@ -327,7 +337,7 @@ def _analyze_binary(binary: KernelBinary, isa: Optional[IsaProfile]) -> SideResu
             preamble_unknown = preamble.decode_result.unknown_bytes
     except ValueError as exc:
         return SideResult(binary, None, {}, 0, str(exc))
-    return SideResult(binary, result, flat, preamble_unknown)
+    return SideResult(binary, result, flat, preamble_unknown, reg_violations=reg_violations)
 
 
 def _analyze(item: object, isa: Optional[IsaProfile]) -> List[Tuple[str, SideResult]]:
@@ -438,6 +448,7 @@ class _Totals:
         self.unknown = 0
         self.preamble_unknown = 0
         self.bad_branches = 0
+        self.bad_regs = 0
         self.failures = 0
         self.mnemonics: Counter = Counter()
         self.unknown_chunks: Counter = Counter()
@@ -451,6 +462,7 @@ class _Totals:
         self.unknown += side.result.unknown_bytes
         self.preamble_unknown += side.preamble_unknown
         self.bad_branches += len(side.result.invalid_branch_targets)
+        self.bad_regs += len(side.reg_violations)
         for inst in side.result.instructions:
             if inst.is_unknown:
                 for idx in range(0, len(inst.raw) - 1, 2):
@@ -576,7 +588,14 @@ def main() -> int:
             if side_b.result is not None and side_b.binary is not None:
                 bad += len(side_b.result.invalid_branch_targets)
                 arch_b = side_b.binary.arch
-            clean = same and bad == 0 and side_a.preamble_unknown == 0 and side_b.preamble_unknown == 0
+            bad_rg = len(side_a.reg_violations) + len(side_b.reg_violations)
+            clean = (
+                same
+                and bad == 0
+                and bad_rg == 0
+                and side_a.preamble_unknown == 0
+                and side_b.preamble_unknown == 0
+            )
             if side_a.result is not None and side_a.result.unknown_bytes > 0:
                 clean = False
             if side_b.result is not None and side_b.result.unknown_bytes > 0:
@@ -594,6 +613,9 @@ def main() -> int:
                     print(f"    {tag} error: {side.error.splitlines()[0][:160]}")
                 if side.preamble_unknown > 0:
                     print(f"    {tag} preamble_unknown: {side.preamble_unknown} bytes")
+                if side.reg_violations:
+                    first = side.reg_violations[0].format()
+                    print(f"    {tag} bad_reg ({len(side.reg_violations)}): {first}")
             if args.show_diff and ok and not same:
                 diff_lines = list(
                     difflib.unified_diff(_listing(side_a), _listing(side_b), "A", "B", n=1, lineterm="")
@@ -615,7 +637,7 @@ def main() -> int:
         print(
             f"{tag}: arch=[{arch_text}] bytes={totals.bytes} unknown={totals.unknown} "
             f"coverage={totals.coverage():.2f}% preamble_unknown={totals.preamble_unknown} "
-            f"bad_br={totals.bad_branches} failures={totals.failures}"
+            f"bad_br={totals.bad_branches} bad_reg={totals.bad_regs} failures={totals.failures}"
         )
     only_a = sorted(set(totals_a.mnemonics) - set(totals_b.mnemonics))
     only_b = sorted(set(totals_b.mnemonics) - set(totals_a.mnemonics))
@@ -636,7 +658,8 @@ def main() -> int:
     failed = totals_a.failures + totals_b.failures
     unknown = totals_a.unknown + totals_b.unknown + totals_a.preamble_unknown + totals_b.preamble_unknown
     bad_br = totals_a.bad_branches + totals_b.bad_branches
-    if failed or unknown or bad_br:
+    bad_rg = totals_a.bad_regs + totals_b.bad_regs
+    if failed or unknown or bad_br or bad_rg:
         return 1
     return 0
 

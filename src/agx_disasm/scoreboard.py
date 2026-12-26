@@ -1,15 +1,21 @@
 """Scoreboard, async wait, barrier drain, and stall analysis for AGX CFGs."""
 
 from dataclasses import dataclass
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Literal, Optional, Set, Tuple
 
-from agx_disasm.cfg import CFG, Loop
+from agx_disasm.cfg import BlockNode, CFG, Loop, PredicatedRegion, build_predicated_block_nodes
 from agx_disasm.dataflow import DataflowResult, analyze_dataflow
 from agx_disasm.decoder import Instruction
 from agx_disasm.isa.base import AsyncDomain, SyncInfo
 
 
 StallSeverity = Literal["none", "low", "medium", "high"]
+
+_ASYNC_STORE_DOMAINS: Dict[str, AsyncDomain] = {
+    "device_store": "device",
+    "threadgroup_store": "threadgroup",
+    "local_store": "local",
+}
 
 
 @dataclass(frozen=True)
@@ -167,6 +173,18 @@ class _InFlightState:
     wait_offset: Optional[int]
     barrier_between: bool
     crossed_back_edges: Tuple[Tuple[int, int], ...]
+    stall_charged: bool = False
+    is_store: bool = False
+    live_reg_slots: FrozenSet[Tuple[str, int]] = frozenset()
+
+
+def _inst_written_slots(inst: Instruction) -> FrozenSet[Tuple[str, int]]:
+    slots: Set[Tuple[str, int]] = set()
+    for reg in inst.writes:
+        if reg.file in ("r", "s"):
+            for hs in reg.half_slots():
+                slots.add((reg.file, hs))
+    return frozenset(slots)
 
 
 def _format_half_slot(file: str, slot: int) -> str:
@@ -190,28 +208,41 @@ def _classify_severity(
     return "low"
 
 
+def _path_rank(entry: _InFlightState) -> Tuple[int, int, int, Tuple[Tuple[int, int], ...]]:
+    return (
+        entry.inst_distance,
+        entry.alu_between,
+        len(entry.crossed_back_edges),
+        entry.crossed_back_edges,
+    )
+
+
 def _merge_entry(a: _InFlightState, b: _InFlightState) -> _InFlightState:
     # Must-wait join semantics: a producer is guaranteed drained at a merge point
-    # only when every incoming path has already waited on it.
+    # only when every incoming path has already waited on it. Keep distance and
+    # back-edge witnesses paired from the shortest path so same-iteration paths
+    # never inherit loop_carried from a strictly longer back-edge path.
     wait_off: Optional[int]
     if a.wait_offset is not None and b.wait_offset is not None:
         wait_off = min(a.wait_offset, b.wait_offset)
     else:
         wait_off = None
 
-    edges: Set[Tuple[int, int]] = set(a.crossed_back_edges)
-    edges.update(b.crossed_back_edges)
+    primary = a if _path_rank(a) <= _path_rank(b) else b
 
     return _InFlightState(
         producer_offset=a.producer_offset,
         producer_block=a.producer_block,
         domain=a.domain,
         producer_slot=a.producer_slot,
-        inst_distance=min(a.inst_distance, b.inst_distance),
-        alu_between=min(a.alu_between, b.alu_between),
+        inst_distance=primary.inst_distance,
+        alu_between=primary.alu_between,
         wait_offset=wait_off,
         barrier_between=a.barrier_between and b.barrier_between,
-        crossed_back_edges=tuple(sorted(edges)),
+        crossed_back_edges=primary.crossed_back_edges,
+        stall_charged=a.stall_charged and b.stall_charged,
+        is_store=a.is_store,
+        live_reg_slots=a.live_reg_slots | b.live_reg_slots,
     )
 
 
@@ -239,6 +270,9 @@ def _merge_state_maps(
                 wait_offset=entry.wait_offset,
                 barrier_between=entry.barrier_between,
                 crossed_back_edges=edges,
+                stall_charged=entry.stall_charged,
+                is_store=entry.is_store,
+                live_reg_slots=entry.live_reg_slots,
             )
         else:
             adjusted = entry
@@ -252,6 +286,23 @@ def _merge_state_maps(
             target[prod_off] = adjusted
             changed = True
     return changed
+
+
+def _merge_predicated_states(
+    state_a: Dict[int, _InFlightState],
+    state_b: Dict[int, _InFlightState],
+) -> Dict[int, _InFlightState]:
+    """Merge two predicated branch states using must-wait join for shared producers."""
+    merged: Dict[int, _InFlightState] = {}
+    for prod_off, entry in state_a.items():
+        if prod_off in state_b:
+            merged[prod_off] = _merge_entry(entry, state_b[prod_off])
+        else:
+            merged[prod_off] = entry
+    for prod_off, entry in state_b.items():
+        if prod_off not in merged:
+            merged[prod_off] = entry
+    return merged
 
 
 def _is_independent_hiding_alu(inst: Instruction) -> bool:
@@ -271,12 +322,12 @@ def _wait_drains_entry(sync: Optional[SyncInfo], entry: _InFlightState) -> bool:
 
     When ``sync.wait_slots`` names specific scoreboard slots, only producers
     tagged with one of those slots are drained; untagged producers (such as
-    ``mma`` or instructions without a decoded scoreboard slot) are not drained
-    by an unrelated slot-specific wait. An unmasked/generic wait carrying
-    ``wait_mask != 0`` without decoded ``wait_slots`` drains any in-flight
-    producer conservatively.
+    ``mma``, async stores, or instructions without a decoded scoreboard slot)
+    are not drained by an unrelated slot-specific wait. An unmasked/generic
+    wait carrying ``wait_mask != 0`` without decoded ``wait_slots`` drains any
+    non-store in-flight producer conservatively.
     """
-    if sync is None:
+    if sync is None or entry.is_store:
         return False
     if sync.wait_mask == 0 and not sync.wait_slots:
         return False
@@ -288,16 +339,53 @@ def _wait_drains_entry(sync: Optional[SyncInfo], entry: _InFlightState) -> bool:
 
 
 def _active_in_flight_count(state: Dict[int, _InFlightState]) -> int:
+    """Count simultaneously un-drained scoreboard-slot-backed async producers."""
     count = 0
     for entry in state.values():
-        if not entry.barrier_between and entry.wait_offset is None:
+        if (
+            entry.producer_slot is not None
+            and not entry.barrier_between
+            and entry.wait_offset is None
+        ):
             count += 1
     return count
 
 
-def _transfer_block(
+def _mark_stall_charged(
+    state: Dict[int, _InFlightState],
+    prod_off: int,
+    wait_off: int,
+    producer_slot: Optional[int],
+) -> None:
+    """Mark ``prod_off`` and any sibling entries sharing ``(wait_off, producer_slot)`` charged."""
+    for key, entry in list(state.items()):
+        same_event = (
+            key == prod_off
+            or (
+                entry.wait_offset == wait_off
+                and entry.producer_slot == producer_slot
+            )
+        )
+        if same_event and not entry.stall_charged:
+            state[key] = _InFlightState(
+                producer_offset=entry.producer_offset,
+                producer_block=entry.producer_block,
+                domain=entry.domain,
+                producer_slot=entry.producer_slot,
+                inst_distance=entry.inst_distance,
+                alu_between=entry.alu_between,
+                wait_offset=entry.wait_offset,
+                barrier_between=entry.barrier_between,
+                crossed_back_edges=entry.crossed_back_edges,
+                stall_charged=True,
+                is_store=entry.is_store,
+                live_reg_slots=entry.live_reg_slots,
+            )
+
+
+def _transfer_nodes(
     block_start: int,
-    instructions: Tuple[Instruction, ...],
+    nodes: Tuple[BlockNode, ...],
     in_state: Dict[int, _InFlightState],
     inst_by_offset: Dict[int, Instruction],
     df: DataflowResult,
@@ -320,7 +408,81 @@ def _transfer_block(
     deps: List[AsyncDependency] = []
     barriers: List[BarrierDrain] = []
 
-    for inst in instructions:
+    for node in nodes:
+        if isinstance(node, PredicatedRegion):
+            pre = dict(state)
+            if node.is_unmatched_else:
+                state, ap, wp, bc, sub_mif, sub_deps, sub_bars = _transfer_nodes(
+                    block_start=block_start,
+                    nodes=node.then_nodes,
+                    in_state=pre,
+                    inst_by_offset=inst_by_offset,
+                    df=df,
+                    loops=loops,
+                    record_outputs=record_outputs,
+                )
+                async_producers += ap
+                wait_points += wp
+                barrier_count += bc
+                if sub_mif > max_in_flight:
+                    max_in_flight = sub_mif
+                deps.extend(sub_deps)
+                barriers.extend(sub_bars)
+            elif node.else_nodes is None:
+                then_out, ap, wp, bc, sub_mif, sub_deps, sub_bars = _transfer_nodes(
+                    block_start=block_start,
+                    nodes=node.then_nodes,
+                    in_state=dict(pre),
+                    inst_by_offset=inst_by_offset,
+                    df=df,
+                    loops=loops,
+                    record_outputs=record_outputs,
+                )
+                async_producers += ap
+                wait_points += wp
+                barrier_count += bc
+                if sub_mif > max_in_flight:
+                    max_in_flight = sub_mif
+                deps.extend(sub_deps)
+                barriers.extend(sub_bars)
+                state = _merge_predicated_states(pre, then_out)
+            else:
+                then_out, t_ap, t_wp, t_bc, t_mif, t_deps, t_bars = _transfer_nodes(
+                    block_start=block_start,
+                    nodes=node.then_nodes,
+                    in_state=dict(pre),
+                    inst_by_offset=inst_by_offset,
+                    df=df,
+                    loops=loops,
+                    record_outputs=record_outputs,
+                )
+                else_out, e_ap, e_wp, e_bc, e_mif, e_deps, e_bars = _transfer_nodes(
+                    block_start=block_start,
+                    nodes=node.else_nodes,
+                    in_state=dict(pre),
+                    inst_by_offset=inst_by_offset,
+                    df=df,
+                    loops=loops,
+                    record_outputs=record_outputs,
+                )
+                async_producers += t_ap + e_ap
+                wait_points += t_wp + e_wp
+                barrier_count += t_bc + e_bc
+                if t_mif > max_in_flight:
+                    max_in_flight = t_mif
+                if e_mif > max_in_flight:
+                    max_in_flight = e_mif
+                deps.extend(t_deps)
+                deps.extend(e_deps)
+                barriers.extend(t_bars)
+                barriers.extend(e_bars)
+                state = _merge_predicated_states(then_out, else_out)
+            active_now = _active_in_flight_count(state)
+            if active_now > max_in_flight:
+                max_in_flight = active_now
+            continue
+
+        inst = node
         sync = inst.sync
         is_producer = sync is not None and sync.is_async_producer
         has_wait = sync is not None and (sync.wait_mask != 0 or bool(sync.wait_slots))
@@ -333,28 +495,45 @@ def _transfer_block(
         if is_barrier:
             barrier_count += 1
 
-        if record_outputs:
-            slots_by_prod: Dict[int, List[Tuple[str, int]]] = {}
-            for edge in df.defs_for(inst.offset):
-                if edge.def_offset not in slots_by_prod:
-                    slots_by_prod[edge.def_offset] = []
-                slots_by_prod[edge.def_offset].append((edge.file, edge.half_slot))
+        slots_by_prod: Dict[int, List[Tuple[str, int]]] = {}
+        for edge in df.defs_for(inst.offset):
+            if edge.def_offset not in slots_by_prod:
+                slots_by_prod[edge.def_offset] = []
+            slots_by_prod[edge.def_offset].append((edge.file, edge.half_slot))
 
-            for prod_off in sorted(slots_by_prod):
-                if prod_off not in state or prod_off not in inst_by_offset:
-                    continue
-                prod_inst = inst_by_offset[prod_off]
-                if prod_inst.sync is None or not prod_inst.sync.is_async_producer:
-                    continue
-                entry = state[prod_off]
-                already_drained = entry.wait_offset is not None
-                if already_drained:
-                    wait_off: Optional[int] = entry.wait_offset
-                elif _wait_drains_entry(sync, entry):
-                    wait_off = inst.offset
-                else:
-                    wait_off = None
-                explicit_wait = wait_off is not None
+        consumed_waited_prods: Set[int] = set()
+        consumed_waited_slots: Set[Optional[int]] = set()
+        prior_waits_to_charge: List[Tuple[int, int, Optional[int]]] = []
+
+        for prod_off in sorted(slots_by_prod):
+            if prod_off not in state or prod_off not in inst_by_offset:
+                continue
+            prod_inst = inst_by_offset[prod_off]
+            if prod_inst.sync is None or not prod_inst.sync.is_async_producer:
+                continue
+            entry = state[prod_off]
+            if entry.is_store:
+                continue
+
+            waited_earlier = entry.wait_offset is not None
+            drains_here = (not waited_earlier) and _wait_drains_entry(sync, entry)
+            if waited_earlier:
+                wait_off: Optional[int] = entry.wait_offset
+            elif drains_here:
+                wait_off = inst.offset
+            else:
+                wait_off = None
+
+            already_charged = entry.stall_charged
+            explicit_wait = wait_off is not None
+
+            if drains_here:
+                consumed_waited_prods.add(prod_off)
+                consumed_waited_slots.add(entry.producer_slot)
+            elif waited_earlier and not already_charged and not entry.barrier_between and wait_off is not None:
+                prior_waits_to_charge.append((prod_off, wait_off, entry.producer_slot))
+
+            if record_outputs:
                 reg_labels = tuple(
                     _format_half_slot(reg_file, slot)
                     for reg_file, slot in sorted(set(slots_by_prod[prod_off]))
@@ -374,7 +553,7 @@ def _transfer_block(
                     alu_between=entry.alu_between,
                     has_explicit_wait=explicit_wait,
                     barrier_between=entry.barrier_between,
-                    already_drained=already_drained,
+                    already_drained=already_charged,
                 )
                 deps.append(
                     AsyncDependency(
@@ -396,11 +575,18 @@ def _transfer_block(
                     )
                 )
 
+        for prod_off, wait_off, prod_slot in prior_waits_to_charge:
+            _mark_stall_charged(state, prod_off, wait_off, prod_slot)
+
         if is_barrier and sync is not None:
             pending_cnt = 0
             domains: Set[str] = set()
             for entry in state.values():
-                if not entry.barrier_between and entry.wait_offset is None:
+                if (
+                    (entry.producer_slot is not None or entry.is_store)
+                    and not entry.barrier_between
+                    and entry.wait_offset is None
+                ):
                     pending_cnt += 1
                     if entry.domain:
                         domains.add(entry.domain)
@@ -426,11 +612,18 @@ def _transfer_block(
                     wait_offset=entry.wait_offset if entry.wait_offset is not None else inst.offset,
                     barrier_between=True,
                     crossed_back_edges=entry.crossed_back_edges,
+                    stall_charged=True,
+                    is_store=entry.is_store,
+                    live_reg_slots=entry.live_reg_slots,
                 )
 
         if has_wait:
             for prod_off, entry in list(state.items()):
                 if entry.wait_offset is None and _wait_drains_entry(sync, entry):
+                    charged_now = (
+                        prod_off in consumed_waited_prods
+                        or entry.producer_slot in consumed_waited_slots
+                    )
                     state[prod_off] = _InFlightState(
                         producer_offset=entry.producer_offset,
                         producer_block=entry.producer_block,
@@ -441,10 +634,39 @@ def _transfer_block(
                         wait_offset=inst.offset,
                         barrier_between=entry.barrier_between,
                         crossed_back_edges=entry.crossed_back_edges,
+                        stall_charged=charged_now,
+                        is_store=entry.is_store,
+                        live_reg_slots=entry.live_reg_slots,
                     )
+
+        written_slots = _inst_written_slots(inst)
+        if written_slots:
+            for prod_off, entry in list(state.items()):
+                if entry.producer_slot is None and not entry.is_store and entry.live_reg_slots:
+                    remaining = entry.live_reg_slots - written_slots
+                    if not remaining:
+                        del state[prod_off]
+                    elif remaining != entry.live_reg_slots:
+                        state[prod_off] = _InFlightState(
+                            producer_offset=entry.producer_offset,
+                            producer_block=entry.producer_block,
+                            domain=entry.domain,
+                            producer_slot=entry.producer_slot,
+                            inst_distance=entry.inst_distance,
+                            alu_between=entry.alu_between,
+                            wait_offset=entry.wait_offset,
+                            barrier_between=entry.barrier_between,
+                            crossed_back_edges=entry.crossed_back_edges,
+                            stall_charged=entry.stall_charged,
+                            is_store=entry.is_store,
+                            live_reg_slots=remaining,
+                        )
 
         hiding_alu = _is_independent_hiding_alu(inst)
         for prod_off, entry in list(state.items()):
+            # Freeze distance counters once the producer has been waited on or drained by a barrier.
+            if entry.wait_offset is not None or entry.barrier_between:
+                continue
             state[prod_off] = _InFlightState(
                 producer_offset=entry.producer_offset,
                 producer_block=entry.producer_block,
@@ -455,6 +677,9 @@ def _transfer_block(
                 wait_offset=entry.wait_offset,
                 barrier_between=entry.barrier_between,
                 crossed_back_edges=entry.crossed_back_edges,
+                stall_charged=entry.stall_charged,
+                is_store=entry.is_store,
+                live_reg_slots=entry.live_reg_slots,
             )
 
         if is_producer and sync is not None:
@@ -468,10 +693,28 @@ def _transfer_block(
                 wait_offset=None,
                 barrier_between=False,
                 crossed_back_edges=(),
+                stall_charged=False,
+                is_store=False,
+                live_reg_slots=written_slots,
             )
             active_now = _active_in_flight_count(state)
             if active_now > max_in_flight:
                 max_in_flight = active_now
+        elif inst.mnemonic in _ASYNC_STORE_DOMAINS:
+            state[inst.offset] = _InFlightState(
+                producer_offset=inst.offset,
+                producer_block=block_start,
+                domain=_ASYNC_STORE_DOMAINS[inst.mnemonic],
+                producer_slot=None,
+                inst_distance=0,
+                alu_between=0,
+                wait_offset=None,
+                barrier_between=False,
+                crossed_back_edges=(),
+                stall_charged=False,
+                is_store=True,
+                live_reg_slots=frozenset(),
+            )
 
     return (
         state,
@@ -481,6 +724,34 @@ def _transfer_block(
         max_in_flight,
         deps,
         barriers,
+    )
+
+
+def _transfer_block(
+    block_start: int,
+    nodes: Tuple[BlockNode, ...],
+    in_state: Dict[int, _InFlightState],
+    inst_by_offset: Dict[int, Instruction],
+    df: DataflowResult,
+    loops: Tuple[Loop, ...],
+    record_outputs: bool,
+) -> Tuple[
+    Dict[int, _InFlightState],
+    int,
+    int,
+    int,
+    int,
+    List[AsyncDependency],
+    List[BarrierDrain],
+]:
+    return _transfer_nodes(
+        block_start=block_start,
+        nodes=nodes,
+        in_state=in_state,
+        inst_by_offset=inst_by_offset,
+        df=df,
+        loops=loops,
+        record_outputs=record_outputs,
     )
 
 
@@ -501,8 +772,11 @@ def analyze_scoreboard(
     sorted_starts = sorted(cfg.blocks.keys())
 
     inst_by_offset: Dict[int, Instruction] = {}
+    block_nodes: Dict[int, Tuple[BlockNode, ...]] = {}
     for start in sorted_starts:
-        for inst in cfg.blocks[start].instructions:
+        block = cfg.blocks[start]
+        block_nodes[start] = build_predicated_block_nodes(block.instructions)
+        for inst in block.instructions:
             inst_by_offset[inst.offset] = inst
 
     back_edge_set: Set[Tuple[int, int]] = set()
@@ -528,7 +802,7 @@ def analyze_scoreboard(
             in_states[start] = merged_in
             new_out, _ap, _wp, _bc, _mif, _deps, _bars = _transfer_block(
                 block_start=start,
-                instructions=block.instructions,
+                nodes=block_nodes[start],
                 in_state=merged_in,
                 inst_by_offset=inst_by_offset,
                 df=dataflow,
@@ -549,10 +823,9 @@ def analyze_scoreboard(
     kernel_high_stalls = 0
 
     for start in sorted_starts:
-        block = cfg.blocks[start]
         _out, async_p, waits, bars, mif, deps, b_drains = _transfer_block(
             block_start=start,
-            instructions=block.instructions,
+            nodes=block_nodes[start],
             in_state=in_states[start],
             inst_by_offset=inst_by_offset,
             df=dataflow,

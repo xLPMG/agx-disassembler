@@ -844,4 +844,107 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "ffma_10b_12b_mods": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float a = in[tid + 0u];
+    float b = in[tid + 1u];
+    float c = in[tid + 2u];
+    float d = in[tid + 3u];
+    float e = in[tid + 4u];
+    float f = in[tid + 5u];
+    out[tid + 0u] = saturate(fma(a, b, c));
+    out[tid + 1u] = fma(fabs(d), -e, f);
+    out[tid + 2u] = saturate(fma(fabs(b), fabs(e), -a));
+    out[tid + 3u] = fma(a, d, fabs(c));
+    out[tid + 4u] = fabs(a) + fabs(d);
+}
+""",
+    ),
+    "ffma_f16_12b_mods": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half4* in [[buffer(0)]],
+                  device half* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half4 v = in[tid];
+    half x = v.x, y = v.y, z = v.z;
+    out[tid] = fma(fabs(x), -y, z) + saturate(fma(x, fabs(y), -fabs(z))) + x + y + z;
+}
+""",
+    ),
+    "f32_alu_half_hi": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half2* hin [[buffer(0)]],
+                  device const float2* fin [[buffer(1)]],
+                  device float* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half2 h = hin[tid];
+    float2 f = fin[tid];
+    out[tid + 0u] = float(h.x) + f.x;
+    out[tid + 1u] = float(h.y) + f.x;
+    out[tid + 2u] = float(h.y) * float(h.x);
+    out[tid + 3u] = fma(float(h.y), f.x, f.y);
+    out[tid + 4u] = fma(f.x, float(h.y), f.y);
+    out[tid + 5u] = fma(f.x, f.y, float(h.y));
+    out[tid + 6u] = fma(float(h.x), float(h.y), float(h.y));
+}
+""",
+    ),
+    "f32_alu_fimm_and_neg": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float2* fin [[buffer(0)]],
+                  constant float& u0 [[buffer(1)]],
+                  constant float& u1 [[buffer(2)]],
+                  device float* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float2 f = fin[tid];
+    out[tid + 0u] = fma(f.x, 1.0f, f.y);
+    out[tid + 1u] = fma(f.x, 1.0625f, f.y);
+    out[tid + 2u] = fma(f.x, -1.0625f, f.y);
+    out[tid + 3u] = fma(1.0625f, u0, f.y);
+    out[tid + 4u] = (-u0) + f.x;
+    out[tid + 5u] = (-f.x) + (-f.y);
+    out[tid + 6u] = (-u0) + (-f.x);
+    out[tid + 7u] = fma(-u0, f.x, -u1);
+    out[tid + 8u] = fma(fabs(u0), fabs(f.x), fabs(u1));
+}
+""",
+    ),
+    "fmul32_ext12_mods": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* a [[buffer(0)]],
+                  device const float* b [[buffer(1)]],
+                  device float* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float x = a[tid];
+    float y = b[tid];
+    out[tid + 0u] = fabs(x) * fabs(y);
+    out[tid + 1u] = 3.0f * fabs(x);
+    out[tid + 2u] = saturate(fabs(x) * y);
+    out[tid + 3u] = saturate(x * y);
+}
+""",
+    ),
+    "fmul16_ext10_mods": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half* a [[buffer(0)]],
+                  device const half* b [[buffer(1)]],
+                  device half* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half x = a[tid];
+    half y = b[tid];
+    out[tid + 0u] = fabs(x) * fabs(y);
+    out[tid + 1u] = saturate(fabs(x) * y);
+    out[tid + 2u] = saturate(x * y);
+}
+""",
+    ),
 }

@@ -483,4 +483,48 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "wait_sfu_slots": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float a = in[tid];
+    float b = in[tid + 1u];
+    float c = in[tid + 2u];
+    float d = in[tid + 3u];
+    out[tid + 0u] = rsqrt(a);
+    out[tid + 1u] = log2(b);
+    out[tid + 2u] = exp2(c);
+    out[tid + 3u] = 1.0f / d;
+}
+""",
+    ),
+    "wait_simd_reduce_slots": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float a = in[tid];
+    float b = in[tid + 1u];
+    float s0 = simd_sum(a);
+    float s1 = simd_sum(b);
+    out[tid] = s0 + s1;
+}
+""",
+    ),
+    "wait_tg_atomic_slots": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* in [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  threadgroup atomic_uint* tg [[threadgroup(0)]],
+                  uint tgit [[thread_position_in_threadgroup]]) {
+    uint v = in[tgit];
+    uint old = atomic_fetch_add_explicit(&tg[tgit & 3u], v, memory_order_relaxed);
+    out[tgit] = old;
+}
+""",
+    ),
 }

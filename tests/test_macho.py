@@ -178,7 +178,7 @@ def _build_fat_container(slices: list[tuple[int, int, bytes]]) -> bytes:
 class MachoTests(unittest.TestCase):
     def test_parse_sections_and_symbols(self) -> None:
         blob = _build_synthetic_macho(
-            sections={"__const": b"\xaa\xbb", "__text": b"\x11\x22\x33\x44\x0e\x00\x00\x00"},
+            sections={"__text": b"\x11\x22\x33\x44\x0e\x00\x00\x00", "__const": b"\xaa\xbb"},
             symbols=[("_const_prog", 1, 0), ("_agc.main", 1, 4), ("_other_sec", 2, 8)],
         )
         parsed_sections = parse_macho_sections(blob)
@@ -187,6 +187,50 @@ class MachoTests(unittest.TestCase):
 
         parsed_symbols = parse_macho_symbols(blob)
         self.assertEqual(parsed_symbols, {"_const_prog": 0, "_agc.main": 4})
+
+    def test_parse_symbols_resolves_text_section_index_virtual_addr_and_filters_stab(self) -> None:
+        # Put __const as section 1 and (__TEXT, __text) as section 2 with virtual addr 0x1000,
+        # plus N_STAB debug and N_UNDF entries that must be ignored.
+        strtab = bytearray(b"\x00")
+        nlist = bytearray()
+        entries = [
+            ("_const_sym", 0x0F, 1, 0x0000),      # section 1 (__const) -> skipped
+            ("_debug_stab", 0x24, 2, 0x1000),     # N_STAB -> skipped
+            ("_undef_sym", 0x01, 0, 0x0000),      # N_UNDF -> skipped
+            ("_agc.main", 0x0F, 2, 0x1008),       # N_SECT in __text -> offset 0x8
+        ]
+        for name, n_type, sect, val in entries:
+            strx = len(strtab)
+            strtab.extend(name.encode("ascii") + b"\x00")
+            nlist.extend(struct.pack("<IBBHQ", strx, n_type, sect, 0, val))
+
+        seg_cmd_size = 72 + 80 * 2
+        sym_cmd_size = 24
+        payload_off = 32 + seg_cmd_size + sym_cmd_size
+        sec1_data = b"\xaa\xbb\xcc\xdd"
+        sec2_data = b"\x06\x00" * 4 + b"\x0e\x00\x00\x00"
+
+        sh1 = bytearray(80)
+        sh1[0:16] = b"__const".ljust(16, b"\x00")
+        sh1[16:32] = b"__DATA".ljust(16, b"\x00")
+        struct.pack_into("<QQI", sh1, 32, 0x0, len(sec1_data), payload_off)
+
+        sh2 = bytearray(80)
+        sh2[0:16] = b"__text".ljust(16, b"\x00")
+        sh2[16:32] = b"__TEXT".ljust(16, b"\x00")
+        struct.pack_into("<QQI", sh2, 32, 0x1000, len(sec2_data), payload_off + len(sec1_data))
+
+        symoff = payload_off + len(sec1_data) + len(sec2_data)
+        stroff = symoff + len(nlist)
+        header = struct.pack("<IIIIIIII", MACHO_MAGIC_64, 0, 0, 1, 2, seg_cmd_size + sym_cmd_size, 0, 0)
+        seg_cmd = bytearray(72)
+        struct.pack_into("<II", seg_cmd, 0, LC_SEGMENT_64, seg_cmd_size)
+        seg_cmd[8:24] = b"__TEXT".ljust(16, b"\x00")
+        struct.pack_into("<II", seg_cmd, 64, 2, 0)
+        sym_cmd = struct.pack("<IIIIII", LC_SYMTAB, sym_cmd_size, symoff, len(entries), stroff, len(strtab))
+        blob = bytes(header + seg_cmd + sh1 + sh2 + sym_cmd + sec1_data + sec2_data + nlist + strtab)
+
+        self.assertEqual(parse_macho_symbols(blob), {"_agc.main": 8})
 
     def test_rejects_bad_magic(self) -> None:
         with self.assertRaises(ValueError):
@@ -394,6 +438,106 @@ class MachoTests(unittest.TestCase):
                 self.assertEqual(fat_kernel.arch, expected_arch)
                 self.assertEqual(thin_kernel.arch, expected_arch)
                 self.assertEqual(fat_kernel.name, "solo")
+
+    def test_offline_fat_binary_extracts_requested_known_arch_despite_unknown_slice(self) -> None:
+        inner = _build_synthetic_macho(
+            sections={
+                "__text": bytes.fromhex("0c2a0e000000"),
+                "__GPU_LD_MD": _build_synthetic_ld_md("solo"),
+            },
+            symbols=[("_agc.main", 1, 0)],
+        )
+        outer = _build_synthetic_macho(
+            sections={"__compute": inner},
+            symbols=[],
+            cputype=CPU_TYPE_APPLEGPU,
+            cpusubtype=0x1A3,
+        )
+        # Coexists with an unrecognized applegpu_* subtype (e.g., future M5/G17 slice).
+        archive = _build_fat_container(
+            [
+                (CPU_TYPE_APPLEGPU, 0x00000999, b"\x00" * 64),
+                (CPU_TYPE_APPLEGPU, 0x1A3, outer),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "mixed.archive"
+            p.write_bytes(archive)
+            with mock.patch(
+                "agx_disasm.macho.find_metal_lipo",
+                side_effect=AssertionError("known requested arch must not invoke metal-lipo"),
+            ):
+                kernels = extract_kernels(p, arch="applegpu_g15s")
+            self.assertEqual(len(kernels), 1)
+            self.assertEqual(kernels[0].arch, "applegpu_g15s")
+            self.assertEqual(kernels[0].name, "solo")
+
+    def test_single_inner_metadata_section_and_embedded_ident_in_kernel_name(self) -> None:
+        # Build an inner Mach-O whose ONLY metadata section has (segname="__GPU_METADATA",
+        # sectname="__compute"), plus trailing relocations extending past section data.
+        text_data = bytes.fromhex("0e000000")
+        md_data = _build_synthetic_ld_md("my_AIRP_kernel")
+        strtab = b"\x00_agc.main\x00"
+        nlist = struct.pack("<IBBHQ", 1, 0x0F, 1, 0, 0)
+        seg_cmd_size = 72 + 80 * 2
+        sym_cmd_size = 24
+        payload_off = 32 + seg_cmd_size + sym_cmd_size
+        sh_text = bytearray(80)
+        sh_text[0:16] = b"__text".ljust(16, b"\x00")
+        sh_text[16:32] = b"__TEXT".ljust(16, b"\x00")
+        reloc_off = payload_off + len(text_data) + len(md_data) + len(nlist) + len(strtab)
+        struct.pack_into("<QI", sh_text, 40, len(text_data), payload_off)
+        struct.pack_into("<II", sh_text, 56, reloc_off, 1)  # 1 relocation entry (8 bytes)
+
+        sh_md = bytearray(80)
+        sh_md[0:16] = b"__compute".ljust(16, b"\x00")
+        sh_md[16:32] = b"__GPU_LD_MD".ljust(16, b"\x00")
+        struct.pack_into("<QI", sh_md, 40, len(md_data), payload_off + len(text_data))
+
+        symoff = payload_off + len(text_data) + len(md_data)
+        stroff = symoff + len(nlist)
+        reloc_bytes = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+        header = struct.pack("<IIIIIIII", MACHO_MAGIC_64, 0, 0, 1, 2, seg_cmd_size + sym_cmd_size, 0, 0)
+        seg_cmd = bytearray(72)
+        struct.pack_into("<II", seg_cmd, 0, LC_SEGMENT_64, seg_cmd_size)
+        seg_cmd[8:24] = b"__TEXT".ljust(16, b"\x00")
+        struct.pack_into("<QQ", seg_cmd, 40, payload_off, len(text_data) + len(md_data))
+        struct.pack_into("<II", seg_cmd, 64, 2, 0)
+        sym_cmd = struct.pack("<IIIIII", LC_SYMTAB, sym_cmd_size, symoff, 1, stroff, len(strtab))
+        inner0 = bytes(header + seg_cmd + sh_text + sh_md + sym_cmd + text_data + md_data + nlist + strtab + reloc_bytes)
+
+        inner1 = _build_synthetic_macho(
+            sections={
+                "__text": bytes.fromhex("0e000000"),
+                "__GPU_LD_MD": _build_synthetic_ld_md("second"),
+            },
+            symbols=[("_agc.main", 1, 0)],
+        )
+        # Put a kernel name with 4-byte-aligned embedded "AIRP" inside __descriptor.
+        desc_concat = _build_synthetic_airp("aaaaAIRPbbbb").ljust(80, b"\x00") + _build_synthetic_airp("second")
+        outer = _build_synthetic_macho(
+            sections={
+                "__compute": inner0 + inner1,
+                "__descriptor": desc_concat,
+            },
+            symbols=[],
+            cputype=CPU_TYPE_APPLEGPU,
+            cpusubtype=0x1A3,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "edge.archive"
+            p.write_bytes(outer)
+            kernels = extract_kernels(p)
+            self.assertEqual(len(kernels), 2)
+            # Single (__GPU_LD_MD, __compute) section must NOT be dropped.
+            self.assertIn("__GPU_LD_MD", kernels[0].metadata_sections)
+            self.assertEqual(kernels[0].name, "my_AIRP_kernel")
+            # Embedded "AIRP" inside "aaaaAIRPbbbb" must not falsely split __descriptor.
+            self.assertIn("__descriptor", kernels[0].metadata_sections)
+            self.assertIn("__descriptor", kernels[1].metadata_sections)
+            d0 = FlatBuffer(kernels[0].metadata_sections["__descriptor"]).root_table().read_table(3).read_string(0)
+            d1 = FlatBuffer(kernels[1].metadata_sections["__descriptor"]).root_table().read_table(3).read_string(0)
+            self.assertEqual((d0, d1), ("aaaaAIRPbbbb", "second"))
 
 
 if __name__ == "__main__":

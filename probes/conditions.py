@@ -352,4 +352,64 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "nested_if_return_psel": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device uint* out [[buffer(0)]],
+                  device const uint* in [[buffer(1)]],
+                  constant uint& n [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    if (tid < n) {
+        if (in[tid] > 5u) {
+            out[tid] = 1u;
+            return;
+        }
+        out[tid] = 3u;
+    }
+    out[tid + 1u] = 2u;
+}
+""",
+    ),
+    "multi_pred_if_while": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* in [[buffer(0)]],
+                  device uint* out [[buffer(1)]],
+                  constant uint& n0 [[buffer(2)]],
+                  constant uint& n1 [[buffer(3)]],
+                  constant uint& n2 [[buffer(4)]],
+                  constant uint& n3 [[buffer(5)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint acc = in[tid];
+    for (uint i = 0u; i < n0; ++i) {
+        for (uint j = 0u; j < n1; ++j) {
+            if (acc < n2) {
+                if ((acc ^ i) == n3) {
+                    acc += in[tid + i + j];
+                }
+            }
+        }
+    }
+    out[tid] = acc;
+}
+""",
+    ),
+    "icmp_u16_hi_while": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device ushort2* buf [[buffer(0)]],
+                  uint tid [[thread_position_in_grid]]) {
+    ushort2 v = buf[tid];
+    while (v.y < 10u) {
+        v.x += 1u;
+        v.y += 1u;
+    }
+    while (v.y == 10u) {
+        v.x += 2u;
+        v.y += 1u;
+    }
+    buf[tid] = v;
+}
+""",
+    ),
 }

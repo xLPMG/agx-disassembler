@@ -330,4 +330,54 @@ kernel void probe(device const float* in0 [[buffer(0)]],
 }
 """,
     ),
+    "preamble_f32_mul_u": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* d0 [[buffer(0)]],
+                  constant uint& c [[buffer(1)]],
+                  device float* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = d0[tid] + float(c) * 3.0f;
+}
+""",
+    ),
+    "preamble_f32_add_u": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* d0 [[buffer(0)]],
+                  constant uint& c [[buffer(1)]],
+                  device float* out [[buffer(2)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = d0[tid] + (float(c) + 3.0f);
+}
+""",
+    ),
+    "preamble_select_u": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* d0 [[buffer(0)]],
+                  constant uint& a [[buffer(1)]],
+                  constant uint& b [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint m = (a > b) ? (a + 7u) : (b + 11u);
+    out[tid] = uint(d0[tid]) + m;
+}
+""",
+    ),
+    "preamble_mov4_u": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const uint* d0 [[buffer(0)]],
+                  constant uint& a [[buffer(1)]],
+                  constant uint& b [[buffer(2)]],
+                  device uint* out [[buffer(3)]],
+                  uint tid [[thread_position_in_grid]]) {
+    uint x = a + b;
+    uint y = x * 3u;
+    uint z = x ^ 0x55u;
+    out[tid] = d0[tid] + x + y + z;
+}
+""",
+    ),
 }

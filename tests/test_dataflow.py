@@ -357,6 +357,84 @@ class DataflowTests(unittest.TestCase):
         self.assertIn("s0l", edge_regs)
         self.assertIn("r64l", edge_regs)
 
+    def test_predicated_if_and_if_else_preserve_inactive_lane_defs_and_liveness(self) -> None:
+        # Predicated `if` without `jmp_exec_none`:
+        # 0x00: mov r0, 0x0
+        # 0x04: if_icmp if p0
+        # 0x08:   mov r1, 0x1       (r0 must stay live for inactive lanes -> peak_regs == 2, not 1!)
+        # 0x0c:   store r1
+        # 0x10:   mov r0, 0x2       (predicated MAY-def: must NOT kill 0x00 for inactive lanes)
+        # 0x14:   add r2, r0, r0    (active lanes read 0x10, NOT 0x00)
+        # 0x18:   store r2
+        # 0x1c: pop_exec n=1
+        # 0x20: store r0            (must see BOTH 0x00 and 0x10!)
+        # 0x24: stop
+        insts_if = (
+            _inst(0x00, "mov", "alu", writes=(reg_r(0),)),
+            Instruction(0x04, b"\x0f\x05\x54\x01", "if_icmp", "if p0, ctrl=0x15405", "sync", subop="if"),
+            _inst(0x08, "mov", "alu", writes=(reg_r(1),)),
+            _inst(0x0C, "device_store", "mem", reads=(reg_r(1),)),
+            _inst(0x10, "mov", "alu", writes=(reg_r(0),)),
+            _inst(0x14, "iadd", "alu", reads=(reg_r(0),), writes=(reg_r(2),)),
+            _inst(0x18, "device_store", "mem", reads=(reg_r(2),)),
+            Instruction(0x1C, b"\x0f\x06\x04\x01\x00\x00", "pop_exec", "n=1", "sync"),
+            _inst(0x20, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x24, "stop", "stop"),
+        )
+        cfg_if = build_cfg(DecodeResult("applegpu_g15s", 0x00, insts_if, 40, 40, 0, ()))
+        df_if = analyze_dataflow(cfg_if)
+        self.assertEqual(df_if.blocks[0x00].live_in, ())
+        # Inside the if-body, 0x14 reads r0 from 0x10 (active lanes), not 0x00.
+        r0_defs_at_0x14 = {e.def_offset for e in df_if.defs_for(0x14) if e.half_slot in (0, 1)}
+        self.assertEqual(r0_defs_at_0x14, {0x10})
+        # After pop_exec, 0x20 reads r0 from BOTH 0x00 (inactive lanes) and 0x10 (active lanes).
+        r0_defs_at_0x20 = {e.def_offset for e in df_if.defs_for(0x20) if e.half_slot in (0, 1)}
+        self.assertEqual(r0_defs_at_0x20, {0x00, 0x10})
+        # r0 stays live for inactive lanes across 0x08 (mov r1), so peak_regs is 2 (not 1).
+        self.assertEqual(df_if.peak_regs, 2)
+
+        # Predicated `if`/`else` without `jmp_exec_none` (mirrors probes.mma:coop_8):
+        # 0x00: mov r0, 0x0
+        # 0x04: if_icmp if p0
+        # 0x08:   device_load r0 (reads r0 from 0x00, writes r0)
+        # 0x0c: else_icmp
+        # 0x10:   device_load r0 (reads r0 from 0x00 -- NOT 0x08! -- writes r0)
+        # 0x14: pop_exec n=1
+        # 0x18: device_store r0  (reads r0 from BOTH 0x08 and 0x10, NOT 0x00!)
+        # 0x1c: stop
+        insts_ie = (
+            _inst(0x00, "mov", "alu", writes=(reg_r(0),)),
+            Instruction(0x04, b"\x0f\x05\x54\x01", "if_icmp", "if p0, ctrl=0x15405", "sync", subop="if"),
+            _inst(0x08, "device_load", "mem", reads=(reg_r(0),), writes=(reg_r(0),)),
+            Instruction(0x0C, b"\x0f\x04\x04\x19", "else_icmp", "ctrl=0x190404", "sync"),
+            _inst(0x10, "device_load", "mem", reads=(reg_r(0),), writes=(reg_r(0),)),
+            Instruction(0x14, b"\x0f\x06\x04\x01\x00\x00", "pop_exec", "n=1", "sync"),
+            _inst(0x18, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x1C, "stop", "stop"),
+        )
+        cfg_ie = build_cfg(DecodeResult("applegpu_g15s", 0x00, insts_ie, 32, 32, 0, ()))
+        df_ie = analyze_dataflow(cfg_ie)
+        self.assertEqual(df_ie.blocks[0x00].live_in, ())
+        self.assertEqual({e.def_offset for e in df_ie.defs_for(0x08)}, {0x00})
+        self.assertEqual({e.def_offset for e in df_ie.defs_for(0x10)}, {0x00})
+        self.assertEqual({e.def_offset for e in df_ie.defs_for(0x18)}, {0x08, 0x10})
+
+        # Predicated lane-0 write followed by simd_shuffle broadcast (mirrors probes.atomics):
+        # r1 has NO pre-if definition, so it must NOT leak into entry live_in as an
+        # uninitialized kernel input.
+        insts_lane0 = (
+            Instruction(0x00, b"\x0f\x05\x54\x01", "if_icmp", "if p0, ctrl=0x15405", "sync", subop="if"),
+            _inst(0x04, "mov", "alu", writes=(reg_r(1),)),
+            Instruction(0x08, b"\x0f\x06\x04\x01\x00\x00", "pop_exec", "n=1", "sync"),
+            _inst(0x0E, "simd_shuffle", "alu", reads=(reg_r(1),), writes=(reg_r(0),)),
+            _inst(0x12, "device_store", "mem", reads=(reg_r(0),)),
+            _inst(0x16, "stop", "stop"),
+        )
+        cfg_l0 = build_cfg(DecodeResult("applegpu_g15s", 0x00, insts_lane0, 26, 26, 0, ()))
+        df_l0 = analyze_dataflow(cfg_l0)
+        self.assertEqual(df_l0.blocks[0x00].live_in, ())
+        self.assertEqual({e.def_offset for e in df_l0.defs_for(0x0E)}, {0x04})
+
 
 if __name__ == "__main__":
     unittest.main()

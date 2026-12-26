@@ -6,7 +6,14 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Optional, Set, 
 if TYPE_CHECKING:
     from agx_disasm.scoreboard import LoopStallSummary, ScoreboardResult
 
-from agx_disasm.cfg import BasicBlock, CFG, Loop
+from agx_disasm.cfg import (
+    BasicBlock,
+    BlockNode,
+    CFG,
+    Loop,
+    PredicatedRegion,
+    build_predicated_block_nodes,
+)
 from agx_disasm.decoder import DecodeResult, Instruction
 from agx_disasm.isa.base import Register
 from agx_disasm.macho import KernelBinary
@@ -248,22 +255,51 @@ def _merge_reach_maps(
     return changed
 
 
-def _transfer_reaching_defs(
-    block: BasicBlock,
-    reach_in: Dict[_TrackedSlot, Set[int]],
+def _transfer_reach_nodes(
+    nodes: Tuple[BlockNode, ...],
+    state: Dict[_TrackedSlot, Set[int]],
+    edge_set: Optional[Set[Tuple[int, int, Literal["r", "s"], int]]] = None,
 ) -> Dict[_TrackedSlot, Set[int]]:
-    state = _clone_reach_map(reach_in)
-    for inst in block.instructions:
+    cur = state
+    for node in nodes:
+        if isinstance(node, PredicatedRegion):
+            pre = _clone_reach_map(cur)
+            then_out = _transfer_reach_nodes(node.then_nodes, _clone_reach_map(pre), edge_set)
+            if node.else_nodes is not None:
+                else_out = _transfer_reach_nodes(node.else_nodes, _clone_reach_map(pre), edge_set)
+                _merge_reach_maps(then_out, else_out)
+                cur = then_out
+            else:
+                # Predicated if without else (or unmatched else): inactive lanes bypass.
+                _merge_reach_maps(then_out, pre)
+                cur = then_out
+            continue
+        inst = node
+        if edge_set is not None:
+            read_slots = _inst_tracked_slots(inst.reads)
+            for key in read_slots:
+                if key in cur:
+                    reg_file, slot = key
+                    for def_off in cur[key]:
+                        edge_set.add((def_off, inst.offset, reg_file, slot))
         write_slots = _inst_tracked_slots(inst.writes)
         for key in write_slots:
-            state[key] = {inst.offset}
-    return state
+            cur[key] = {inst.offset}
+    return cur
+
+
+def _transfer_reaching_defs(
+    nodes: Tuple[BlockNode, ...],
+    reach_in: Dict[_TrackedSlot, Set[int]],
+) -> Dict[_TrackedSlot, Set[int]]:
+    return _transfer_reach_nodes(nodes, _clone_reach_map(reach_in), edge_set=None)
 
 
 def _compute_reaching_defs(
     cfg: CFG,
     sorted_starts: List[int],
-) -> Tuple[DefUseEdge, ...]:
+    block_nodes: Dict[int, Tuple[BlockNode, ...]],
+) -> Tuple[Tuple[DefUseEdge, ...], Dict[int, Dict[_TrackedSlot, Set[int]]]]:
     reach_in: Dict[int, Dict[_TrackedSlot, Set[int]]] = {}
     reach_out: Dict[int, Dict[_TrackedSlot, Set[int]]] = {}
     for start in sorted_starts:
@@ -280,57 +316,237 @@ def _compute_reaching_defs(
                 if pred in reach_out:
                     _merge_reach_maps(new_in, reach_out[pred])
             reach_in[start] = new_in
-            new_out = _transfer_reaching_defs(block, new_in)
+            new_out = _transfer_reaching_defs(block_nodes[start], new_in)
             if _merge_reach_maps(reach_out[start], new_out):
                 changed = True
-            # Ensure reach_out shrinks/tracks exact state when predecessors exist
             reach_out[start] = new_out
 
     edge_set: Set[Tuple[int, int, Literal["r", "s"], int]] = set()
     for start in sorted_starts:
-        block = cfg.blocks[start]
-        state = _clone_reach_map(reach_in[start])
-        for inst in block.instructions:
-            read_slots = _inst_tracked_slots(inst.reads)
-            for key in read_slots:
-                if key in state:
-                    reg_file, slot = key
-                    for def_off in state[key]:
-                        edge_set.add((def_off, inst.offset, reg_file, slot))
-            write_slots = _inst_tracked_slots(inst.writes)
-            for key in write_slots:
-                state[key] = {inst.offset}
+        _transfer_reach_nodes(block_nodes[start], _clone_reach_map(reach_in[start]), edge_set=edge_set)
 
     edges: List[DefUseEdge] = []
     for def_off, use_off, reg_file, slot in sorted(edge_set):
         edges.append(
             DefUseEdge(def_offset=def_off, use_offset=use_off, half_slot=slot, file=reg_file)
         )
-    return tuple(edges)
+    return (tuple(edges), reach_in)
+
+
+@dataclass(frozen=True)
+class _RegionLivenessInfo:
+    defined_before: Set[int]
+    then_must_def: Set[int]
+    else_must_def: Set[int]
+
+
+def _summarize_liveness_nodes(
+    nodes: Tuple[BlockNode, ...],
+    defined_in: Set[int],
+    region_info: Dict[int, _RegionLivenessInfo],
+) -> Tuple[Set[int], Set[int], Set[int]]:
+    """Return ``(upward_exposed_uses, must_defs, may_defined_out)`` across structured block nodes."""
+    up_use: Set[int] = set()
+    must_def: Set[int] = set()
+    defined: Set[int] = set(defined_in)
+    for node in nodes:
+        if isinstance(node, PredicatedRegion):
+            defined_before = set(defined)
+            if node.is_unmatched_else:
+                eu, ed, e_def_out = _summarize_liveness_nodes(
+                    node.then_nodes, set(defined_before), region_info
+                )
+                region_info[id(node)] = _RegionLivenessInfo(
+                    defined_before=defined_before,
+                    then_must_def=ed,
+                    else_must_def=set(),
+                )
+                for slot in eu:
+                    if slot not in must_def:
+                        up_use.add(slot)
+                must_def.update(ed)
+                defined = e_def_out
+            elif node.else_nodes is None:
+                tu, td, t_def_out = _summarize_liveness_nodes(
+                    node.then_nodes, set(defined_before), region_info
+                )
+                region_info[id(node)] = _RegionLivenessInfo(
+                    defined_before=defined_before,
+                    then_must_def=td,
+                    else_must_def=set(),
+                )
+                for slot in tu:
+                    if slot not in must_def:
+                        up_use.add(slot)
+                # Inactive lanes preserve pre-if values for slots defined before the region.
+                # Slots defined only inside the predicated `if` (e.g., lane-0 atomic return
+                # broadcast via simd_shuffle) have no pre-if value to expose upward.
+                for slot in td:
+                    if slot not in defined_before:
+                        must_def.add(slot)
+                defined = defined_before | t_def_out
+            else:
+                tu, td, t_def_out = _summarize_liveness_nodes(
+                    node.then_nodes, set(defined_before), region_info
+                )
+                eu, ed, e_def_out = _summarize_liveness_nodes(
+                    node.else_nodes, set(defined_before), region_info
+                )
+                region_info[id(node)] = _RegionLivenessInfo(
+                    defined_before=defined_before,
+                    then_must_def=td,
+                    else_must_def=ed,
+                )
+                for slot in tu | eu:
+                    if slot not in must_def:
+                        up_use.add(slot)
+                must_def.update(td & ed)
+                for slot in td | ed:
+                    if slot not in defined_before:
+                        must_def.add(slot)
+                defined = defined_before | t_def_out | e_def_out
+            continue
+        read_slots = _inst_gpr_slots(node.reads)
+        write_slots = _inst_gpr_slots(node.writes)
+        for slot in read_slots:
+            if slot not in must_def:
+                up_use.add(slot)
+        must_def.update(write_slots)
+        defined.update(write_slots)
+    return (up_use, must_def, defined)
+
+
+def _backward_liveness_peak(
+    nodes: Tuple[BlockNode, ...],
+    live_out: Set[int],
+    pinned: Set[int],
+    region_info: Dict[int, _RegionLivenessInfo],
+) -> Tuple[Set[int], int, int]:
+    """Walk structured nodes backward to compute ``(live_in, peak_half, peak_full)``.
+
+    ``pinned`` holds GPR half-slots that inactive SIMT lanes keep live in hardware
+    registers across the current predicated branch.
+    """
+    live: Set[int] = set(live_out)
+    init_active = live | pinned
+    peak_half = len(init_active)
+    peak_full = _count_regs_from_slots(init_active)
+
+    for node in reversed(nodes):
+        if isinstance(node, PredicatedRegion):
+            info = region_info[id(node)]
+            if node.is_unmatched_else:
+                live, sub_ph, sub_pf = _backward_liveness_peak(
+                    node.then_nodes, live, pinned, region_info
+                )
+                if sub_ph > peak_half:
+                    peak_half = sub_ph
+                if sub_pf > peak_full:
+                    peak_full = sub_pf
+            elif node.else_nodes is None:
+                # Inactive lanes preserve `bypass` across the predicated `if` body.
+                bypass: Set[int] = set()
+                for slot in live:
+                    if slot not in info.then_must_def or slot in info.defined_before:
+                        bypass.add(slot)
+                then_pinned = pinned | bypass
+                then_in, sub_ph, sub_pf = _backward_liveness_peak(
+                    node.then_nodes, set(live), then_pinned, region_info
+                )
+                if sub_ph > peak_half:
+                    peak_half = sub_ph
+                if sub_pf > peak_full:
+                    peak_full = sub_pf
+                live = bypass | then_in
+            else:
+                else_live_out: Set[int] = set()
+                then_live_out: Set[int] = set()
+                for slot in live:
+                    only_in_then = (slot in info.then_must_def) and (slot not in info.else_must_def)
+                    only_in_else = (slot in info.else_must_def) and (slot not in info.then_must_def)
+                    if not (only_in_then and slot not in info.defined_before):
+                        else_live_out.add(slot)
+                    if not (only_in_else and slot not in info.defined_before):
+                        then_live_out.add(slot)
+                # During `else`, `then`-lanes hold `live` (post-merge values).
+                else_pinned = pinned | live
+                else_in, e_ph, e_pf = _backward_liveness_peak(
+                    node.else_nodes, else_live_out, else_pinned, region_info
+                )
+                # During `then`, `else`-lanes hold `else_in` (pre-if values read in `else`).
+                then_pinned = pinned | else_in
+                then_in, t_ph, t_pf = _backward_liveness_peak(
+                    node.then_nodes, then_live_out, then_pinned, region_info
+                )
+                if e_ph > peak_half:
+                    peak_half = e_ph
+                if t_ph > peak_half:
+                    peak_half = t_ph
+                if e_pf > peak_full:
+                    peak_full = e_pf
+                if t_pf > peak_full:
+                    peak_full = t_pf
+                live = then_in | else_in
+            cur_active = live | pinned
+            if len(cur_active) > peak_half:
+                peak_half = len(cur_active)
+            cur_full = _count_regs_from_slots(cur_active)
+            if cur_full > peak_full:
+                peak_full = cur_full
+            continue
+
+        read_slots = _inst_gpr_slots(node.reads)
+        write_slots = _inst_gpr_slots(node.writes)
+        active: Set[int] = set(live)
+        active.update(pinned)
+        active.update(write_slots)
+        if len(active) > peak_half:
+            peak_half = len(active)
+        active_full = _count_regs_from_slots(active)
+        if active_full > peak_full:
+            peak_full = active_full
+
+        next_live: Set[int] = set()
+        for slot in live:
+            if slot not in write_slots:
+                next_live.add(slot)
+        next_live.update(read_slots)
+        live = next_live
+
+        after_active = live | pinned
+        if len(after_active) > peak_half:
+            peak_half = len(after_active)
+        after_full = _count_regs_from_slots(after_active)
+        if after_full > peak_full:
+            peak_full = after_full
+
+    return (live, peak_half, peak_full)
 
 
 def _compute_liveness(
     cfg: CFG,
     sorted_starts: List[int],
+    block_nodes: Dict[int, Tuple[BlockNode, ...]],
+    reach_in: Dict[int, Dict[_TrackedSlot, Set[int]]],
 ) -> Dict[int, BlockLiveness]:
     use_map: Dict[int, Set[int]] = {}
     def_map: Dict[int, Set[int]] = {}
     live_in_map: Dict[int, Set[int]] = {}
     live_out_map: Dict[int, Set[int]] = {}
+    region_info_by_block: Dict[int, Dict[int, _RegionLivenessInfo]] = {}
 
     for start in sorted_starts:
-        block = cfg.blocks[start]
-        up_use: Set[int] = set()
-        blk_def: Set[int] = set()
-        for inst in block.instructions:
-            read_slots = _inst_gpr_slots(inst.reads)
-            write_slots = _inst_gpr_slots(inst.writes)
-            for slot in read_slots:
-                if slot not in blk_def:
-                    up_use.add(slot)
-            blk_def.update(write_slots)
+        entry_defined: Set[int] = set()
+        for reg_file, slot in reach_in[start]:
+            if reg_file == "r":
+                entry_defined.add(slot)
+        r_info: Dict[int, _RegionLivenessInfo] = {}
+        up_use, must_def, _def_out = _summarize_liveness_nodes(
+            block_nodes[start], entry_defined, r_info
+        )
+        region_info_by_block[start] = r_info
         use_map[start] = up_use
-        def_map[start] = blk_def
+        def_map[start] = must_def
         live_in_map[start] = set(up_use)
         live_out_map[start] = set()
 
@@ -354,35 +570,9 @@ def _compute_liveness(
 
     result: Dict[int, BlockLiveness] = {}
     for start in sorted_starts:
-        block = cfg.blocks[start]
-        live: Set[int] = set(live_out_map[start])
-        peak_half = len(live)
-        peak_full = _count_regs_from_slots(live)
-
-        for inst in reversed(block.instructions):
-            read_slots = _inst_gpr_slots(inst.reads)
-            write_slots = _inst_gpr_slots(inst.writes)
-            active: Set[int] = set(live)
-            active.update(write_slots)
-            if len(active) > peak_half:
-                peak_half = len(active)
-            active_full = _count_regs_from_slots(active)
-            if active_full > peak_full:
-                peak_full = active_full
-
-            next_live: Set[int] = set()
-            for slot in live:
-                if slot not in write_slots:
-                    next_live.add(slot)
-            next_live.update(read_slots)
-            live = next_live
-
-            if len(live) > peak_half:
-                peak_half = len(live)
-            live_full = _count_regs_from_slots(live)
-            if live_full > peak_full:
-                peak_full = live_full
-
+        _live_in, peak_half, peak_full = _backward_liveness_peak(
+            block_nodes[start], set(live_out_map[start]), set(), region_info_by_block[start]
+        )
         result[start] = BlockLiveness(
             block_start=start,
             use_slots=tuple(sorted(use_map[start])),
@@ -513,8 +703,12 @@ def analyze_dataflow(cfg: CFG) -> DataflowResult:
                 highest = reg_idx
         max_gpr_index = highest
 
-    def_use_edges = _compute_reaching_defs(cfg, sorted_starts)
-    block_liveness = _compute_liveness(cfg, sorted_starts)
+    block_nodes: Dict[int, Tuple[BlockNode, ...]] = {}
+    for start in sorted_starts:
+        block_nodes[start] = build_predicated_block_nodes(cfg.blocks[start].instructions)
+
+    def_use_edges, reach_in = _compute_reaching_defs(cfg, sorted_starts, block_nodes)
+    block_liveness = _compute_liveness(cfg, sorted_starts, block_nodes, reach_in)
 
     peak_half_regs = 0
     peak_regs = 0

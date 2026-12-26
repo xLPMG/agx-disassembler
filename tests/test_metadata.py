@@ -175,28 +175,37 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(pre.decode_result.unknown_bytes, 0)
         # Only uniform-targeting preamble instructions (a717640c0000ac20 writing u6) populate uniforms_written.
         self.assertEqual(pre.uniforms_written, ("u6",))
-        # The constant buffer pointer is copied out of s4:s5 into the device_load base r0:r1.
+        # Preamble 0x0c 0x8x copies input uniform slots u4:u5 into device_load base r0:r1,
+        # and uniform-targeting conv writes u6 rather than r6.
         first = pre.decode_result.instructions[0]
         second = pre.decode_result.instructions[1]
-        self.assertEqual((first.mnemonic, first.operands), ("mov", "r0, s4"))
-        self.assertEqual((second.mnemonic, second.operands), ("mov", "r1, s5"))
+        conv_inst = pre.decode_result.instructions[3]
+        self.assertEqual((first.mnemonic, first.operands), ("mov", "r0, u4"))
+        self.assertEqual([r.format() for r in first.reads], ["u4"])
+        self.assertEqual((second.mnemonic, second.operands), ("mov", "r1, u5"))
+        self.assertEqual((conv_inst.mnemonic, conv_inst.operands), ("conv", "u32_to_f32 u6, r0"))
+        self.assertEqual([w.format() for w in conv_inst.writes], ["u6"])
 
         formatted = format_preamble(pre)
         self.assertIn("active=38 padding=26", formatted)
         self.assertIn("26 bytes nop (0x0600) padding", formatted)
+        self.assertIn("r0, u4", formatted)
+        self.assertIn("u32_to_f32 u6, r0", formatted)
 
         pre_dict = preamble_to_dict(pre)
         self.assertEqual(pre_dict["active_bytes"], 38)
         self.assertEqual(pre_dict["unknown_bytes"], 0)
         self.assertEqual(pre_dict["uniforms_written"], ["u6"])
 
-        # Multi-uniform preamble writes (4B mov bit 26, 10B bitop bit 38, ext ALU b4&2==0)
-        # must be extracted as uN and sorted deterministically by numeric register index.
+        # Multi-uniform preamble writes (4B mov bit 26, 10B bitop bit 38, ext ALU b4&2==0,
+        # 12B fmul32.imm bit 6, 10B fadd32.imm bit 6) must decode as uN and sort deterministically.
         multi_pre_bytes = bytes.fromhex(
-            "db0a0904"                      # 4B mov writing u13 (bit 26 set)
-            "9f016410000800881504"          # iadd writing u8 (b4 & 2 == 0)
+            "db0a0904"                      # 4B mov u13, r5 (bit 26 set)
+            "9f016410000800881504"          # iadd u8, 0x4, r0 (b4 & 2 == 0)
             "6b010f00420000006000"          # bitop writing u6 (bit 38 set)
             "9f015400030010a81615"          # scratch GPR iadd r0 (b4 & 2 != 0, ignored)
+            "69c91501c200000060000000"      # 12B fmul32.imm u6, 3.0, r0 (half_byte bit 6 set)
+            "79d51401c20000006000"          # 10B fadd32.imm u7, 5.0, r0 (half_byte bit 6 set)
             "0e000000"
         )
         multi_bin = KernelBinary(
@@ -209,7 +218,14 @@ class MetadataTests(unittest.TestCase):
         )
         multi_pre = decode_preamble(multi_bin)
         assert multi_pre is not None
-        self.assertEqual(multi_pre.uniforms_written, ("u6", "u8", "u13"))
+        self.assertEqual(multi_pre.decode_result.unknown_bytes, 0)
+        self.assertEqual(multi_pre.uniforms_written, ("u6", "u7", "u8", "u13"))
+        m_insts = multi_pre.decode_result.instructions
+        self.assertEqual(m_insts[0].operands, "u13, r5")
+        self.assertEqual(m_insts[1].operands, "iadd u8, 0x4, r0")
+        self.assertEqual(m_insts[4].operands, "fmul32.imm u6, 3.0, r0")
+        self.assertEqual(m_insts[5].operands, "fadd32.imm u7, 5.0, r0")
+        self.assertEqual(m_insts[6].mnemonic, "stop")
 
     def test_handles_empty_metadata_gracefully(self) -> None:
         binary = KernelBinary(
@@ -295,6 +311,77 @@ class MetadataTests(unittest.TestCase):
                 10: "params[+2]",
             },
         )
+
+    def test_buffer_in_both_f4_and_f2_preserves_pointer_and_preload(self) -> None:
+        # Build a minimal __GPU_METADATA where buffer 0 appears in BOTH f4[] (pointer u6:u7)
+        # and f2[] (inline preload u42), plus an unverified 8-byte u64 field f5 whose low 32 bits
+        # happen to be a 4-byte-aligned integer pointing after table_end.
+        import struct
+
+        # Layout:
+        # 0x00: root_off = 0x10
+        # 0x04: root_vtable (vsize=6, tsize=8, f0=+4) -> 0x0a..0x0f pad
+        # 0x10: root_table (8B): vtable_rel=12, f0 -> 0x30 (uoff=0x1c)
+        # 0x18: f0_vtable (vsize=4+2*6=16, tsize=24): f0=+4(gpr), f1=+8(uni), f2=+12(preload), f4=+16(ptr), f5=+20(u64?)
+        # Wait: put f5 as 8-byte span (+20..+28 -> tsize=28):
+        # 0x18..0x28: f0_vtable (16B): vsize=16, tsize=28, fields [4, 8, 12, 0, 16, 20]
+        # 0x30..0x4c: f0_table (28B): vtable_rel=0x30-0x18=24
+        #   +4 (0x34): gpr_count = 8
+        #   +8 (0x38): uni_count = 48
+        #   +12 (0x3c): f2 vec uoff -> 0x50 (0x50 - 0x3c = 0x14)
+        #   +16 (0x40): f4 vec uoff -> 0x74 (0x74 - 0x40 = 0x34)
+        #   +20 (0x44): unverified f5 = u64(low=0x14, high=0x1) -> 0x44+0x14=0x58 lands in buf, high!=0 -> inline_bytes!
+        # 0x50: f2 vec (len=1, elem0 -> 0x64: uoff=0x10)
+        # 0x58: f2_entry_vtable (vsize=12, tsize=20): f0=+4(u8 kind), f1=+8(buf), f2=+12(words), f3=+16(ustart)
+        # 0x64: f2_entry_table (20B): vtable_rel=12, kind=5, buf=0, words=1, ustart=42 -> ends at 0x78? Move f4 to 0x78!
+        # Let's place f4 at 0x78:
+        # 0x78: f4 vec (len=1, elem0 -> 0x8c: uoff=0x10)
+        # 0x80: f4_entry_vtable (vsize=10, tsize=16): f0=+4(u8 kind), f1=+8(buf), f2=+12(ustart)
+        # 0x8c: f4_entry_table (16B): vtable_rel=12, kind=5, buf=0, ustart=6 -> ends at 0x9c.
+        buf = bytearray(0xA0)
+        struct.pack_into("<I", buf, 0x00, 0x10)
+        struct.pack_into("<HHH", buf, 0x04, 6, 8, 4)
+        struct.pack_into("<iI", buf, 0x10, 12, 0x30 - 0x14)
+
+        struct.pack_into("<HHHHHHHH", buf, 0x18, 16, 28, 4, 8, 12, 0, 16, 20)
+        struct.pack_into("<iIIIIII", buf, 0x30, 0x30 - 0x18, 8, 48, 0x50 - 0x3C, 0x78 - 0x40, 0x14, 0x01)
+
+        # f2 vector + entry (kind=5, buf=0, words=1, ustart=42)
+        struct.pack_into("<II", buf, 0x50, 1, 0x64 - 0x54)
+        struct.pack_into("<HHHHHH", buf, 0x58, 12, 20, 4, 8, 12, 16)
+        struct.pack_into("<iIIII", buf, 0x64, 0x64 - 0x58, 5, 0, 1, 42)
+
+        # f4 vector + entry (kind=5, buf=0, ustart=6)
+        struct.pack_into("<II", buf, 0x78, 1, 0x8C - 0x7C)
+        struct.pack_into("<HHHHH", buf, 0x80, 10, 16, 4, 8, 12)
+        struct.pack_into("<iIII", buf, 0x8C, 0x8C - 0x80, 5, 0, 6)
+
+        binary = KernelBinary(
+            arch="applegpu_g15s",
+            text=bytes.fromhex("0e000000"),
+            main_offset=0,
+            symbols={"_agc.main": 0},
+            sha256="both-f4-f2",
+            source_path="synthetic.archive",
+            metadata_sections={
+                "__GPU_METADATA": bytes(buf),
+                "__reflection": _TG_1024B_REFL,
+            },
+        )
+        meta = extract_metadata(binary)
+        # Buffer 0 ("in0" in _TG_1024B_REFL) must retain BOTH u6:u7 (f4) and u42 (f2).
+        b0 = meta.bindings[0]
+        self.assertEqual(b0.index, 0)
+        self.assertEqual(b0.uniform_reg, "u42")
+        self.assertEqual(b0.pointer_uniform_reg, "u6:u7")
+        self.assertEqual(b0.preload_uniform_reg, "u42")
+        self.assertEqual(uniform_binding_labels(meta), {6: "in0", 7: "in0", 42: "in0"})
+        self.assertIn("@ u42 (ptr u6:u7)", format_metadata(meta))
+        md_dict = metadata_to_dict(meta)
+        self.assertEqual(md_dict["bindings"][0]["pointer_uniform_reg"], "u6:u7")
+        self.assertEqual(md_dict["bindings"][0]["preload_uniform_reg"], "u42")
+        # 8-byte u64 field f5 with non-zero high word must be inline_bytes, not indirect_offset.
+        self.assertEqual(meta.unverified_fields["__GPU_METADATA.f0"]["f5"]["kind"], "inline_bytes")
 
 
 if __name__ == "__main__":

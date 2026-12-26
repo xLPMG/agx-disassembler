@@ -21,7 +21,7 @@ from agx_disasm.cfg import build_cfg
 from agx_disasm.dataflow import analyze_dataflow
 from agx_disasm.decoder import decode
 from agx_disasm.macho import extract_kernel, extract_kernels, list_kernels
-from agx_disasm.metadata import decode_preamble, extract_metadata
+from agx_disasm.metadata import check_register_bounds, decode_preamble, extract_metadata
 from agx_disasm.scoreboard import analyze_scoreboard
 from compile_cache import ARCHIVE_BIN, compile_msl
 from probes.control_flow import PROBES as CF_PROBES
@@ -77,6 +77,12 @@ class IntegrationTests(unittest.TestCase):
                     msg=f"{label} had invalid branch targets",
                 )
                 self.assertEqual(result.instructions[-1].mnemonic, "stop", msg=label)
+                meta = extract_metadata(binary)
+                self.assertEqual(
+                    check_register_bounds(result, meta),
+                    (),
+                    msg=f"{label} had register-bounds violations",
+                )
                 cfg = build_cfg(result)
                 df = analyze_dataflow(cfg)
                 expected_li = known_cfg_infeasible[label] if label in known_cfg_infeasible else ()

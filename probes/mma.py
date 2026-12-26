@@ -434,4 +434,44 @@ kernel void probe(tensor<device half, dextents<int, 2>> A [[buffer(0)]],
 }
 """,
     ),
+    "tg_store_const_off": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  threadgroup float* tg [[threadgroup(0)]],
+                  uint tgit [[thread_position_in_threadgroup]]) {
+    float v = in[tgit];
+    tg[tgit] = v;
+    tg[tgit + 4u] = v + 1.0f;
+    tg[tgit + 17u] = v + 2.0f;
+    tg[4096u] = v + 3.0f;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[tgit] = tg[tgit + 4u] + tg[tgit + 17u] + tg[4096u];
+}
+""",
+    ),
+    "tg_base_and_idx_modes": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  constant uint& off [[buffer(2)]],
+                  constant uint& idx [[buffer(3)]],
+                  uint tgit [[thread_position_in_threadgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float a[64];
+    threadgroup float b[64];
+    threadgroup float* p = (tgit & 1u) ? (a + (off & 15u)) : (b + (off & 15u));
+    float v = in[tgit];
+    a[idx] = v;
+    p[0] = v + 1.0f;
+    p[3] = v + 2.0f;
+    p[idx] = v + 3.0f;
+    p[(tgit ^ 1u) + (sg & 3u)] = v + 4.0f;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[tgit] = a[idx] + p[0] + p[3] + p[idx] + p[(tgit ^ 1u) + (sg & 3u)];
+}
+""",
+    ),
 }

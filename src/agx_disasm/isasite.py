@@ -692,7 +692,7 @@ class _SiteBuilder:
                     search.append(subop)
                 flag = ""
                 if rule_has_unverified_bits(spec):
-                    flag = '<span class="flag" title="provenance records unverified bits">⚠</span>'
+                    flag = '<span class="flag" title="rule summary or provenance records unverified bits or semantics">⚠</span>'
                 out.append(
                     f'<li data-search="{_esc(" ".join(search).lower())}"><a href="{_esc(_relative(page_path, path))}"{current}>'
                     f'<span class="num">{index + 1}</span><code>{_esc(spec.name)}</code>{flag}</a></li>'
@@ -759,7 +759,7 @@ class _SiteBuilder:
         )
         flag = ""
         if rule_has_unverified_bits(spec):
-            flag = ' <span class="flag" title="provenance records unverified bits">⚠</span>'
+            flag = ' <span class="flag" title="rule summary or provenance records unverified bits or semantics">⚠</span>'
         out.append(f"<h1><code>{_esc(spec.name)}</code>{flag}</h1>")
         if isinstance(spec.length, int):
             length_text = f"{spec.length}-byte"

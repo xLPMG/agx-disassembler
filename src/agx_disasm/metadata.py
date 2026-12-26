@@ -1,6 +1,6 @@
 """Pipeline metadata and _agc.main.constant_program preamble extraction."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Tuple
 
 from agx_disasm.decoder import DecodeResult, Instruction, decode, format_instruction
@@ -38,7 +38,10 @@ class BufferBinding:
         address_space: Address space (``"device"``, ``"constant"``, ``"threadgroup"``, or ``"unknown"``).
         access: Access mode (``"read"``, ``"write"``, ``"read_write"``, or ``"unknown"``).
         element_size: Element or struct byte size when present.
-        uniform_reg: Optional uniform register name if verified.
+        uniform_reg: Optional primary uniform register binding (inline preload if present,
+            else 64-bit buffer pointer) if verified.
+        pointer_uniform_reg: Optional 64-bit buffer pointer uniform pair (``gm_f0.f4[]``).
+        preload_uniform_reg: Optional inline preloaded uniform register or range (``gm_f0.f2[]``).
     """
 
     index: int
@@ -48,6 +51,8 @@ class BufferBinding:
     access: str
     element_size: Optional[int] = None
     uniform_reg: Optional[str] = None
+    pointer_uniform_reg: Optional[str] = None
+    preload_uniform_reg: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -175,17 +180,26 @@ def _indirect_offset_target(table: Table, field_index: int, rel: int, max_span: 
     """Return the indirect target offset if ``field_index`` holds a valid FlatBuffer uoffset."""
     if (rel % 4) != 0 or max_span < 4:
         return None
+    pos = table.offset + rel
+    # A FlatBuffer uoffset_t is strictly 4 bytes; non-zero trailing bytes inside the
+    # field span indicate an inline multi-word value (e.g., u64) rather than alignment padding.
+    if max_span > 4:
+        for pad_byte in table.buf[pos + 4 : pos + max_span]:
+            if pad_byte != 0:
+                return None
     uoff = table.read_u32(field_index)
     if uoff is None or uoff < 4 or (uoff % 4) != 0:
         return None
-    pos = table.offset + rel
     target = pos + uoff
     table_end = table.offset + table.table_size
     if target < table_end or target >= len(table.buf):
         return None
+    vtable_end = table.vtable_offset + table.vtable_size
+    if table.vtable_offset <= target < vtable_end:
+        return None
     try:
         sub = table.read_table(field_index)
-        if sub is not None:
+        if sub is not None and sub.table_size >= 4 and sub.vtable_size >= 4:
             return target
     except ValueError:
         pass
@@ -245,8 +259,12 @@ def _collect_unverified_fields(
     return result
 
 
-def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
+def _extract_buffer_uniform_maps(gm_f0: Table) -> Tuple[Dict[int, str], Dict[int, str]]:
     """Extract verified Metal buffer-slot -> uniform-register mappings from ``__GPU_METADATA.f0``.
+
+    Returns separate ``(pointer_map, preload_map)`` dictionaries so buffers present in both
+    ``gm_f0.f4[]`` (64-bit device/constant pointers) and ``gm_f0.f2[]`` (inline preloaded
+    constant words) do not overwrite one another.
 
     Provenance: probes.metadata (buf_1, buf_4, buf_with_const_u32, buf_with_const_struct,
     buf_sparse_bindings) + probes.control_flow (loop_dynamic_short) + probes.mma (sg_mma_f16_f32_acc):
@@ -256,7 +274,8 @@ def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
       ``f1`` (u32) = buffer index (default 0), ``f2`` (u32) = 32-bit word count (default 1),
       ``f3`` (u32) = starting 32-bit uniform reg (default 0).
     """
-    mapping: Dict[int, str] = {}
+    pointer_map: Dict[int, str] = {}
+    preload_map: Dict[int, str] = {}
     if gm_f0.field_offset(4) is not None:
         for entry in gm_f0.read_vector_tables(4):
             kind = entry.read_u8(0, 0)
@@ -266,7 +285,7 @@ def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
             u_start = entry.read_u32(2, 0)
             if buf_idx is None or u_start is None:
                 continue
-            mapping[buf_idx] = f"u{u_start}:u{u_start + 1}"
+            pointer_map[buf_idx] = f"u{u_start}:u{u_start + 1}"
 
     if gm_f0.field_offset(2) is not None:
         for entry in gm_f0.read_vector_tables(2):
@@ -279,10 +298,10 @@ def _extract_buffer_uniform_map(gm_f0: Table) -> Dict[int, str]:
             if buf_idx is None or words is None or u_start is None:
                 continue
             if words <= 1:
-                mapping[buf_idx] = f"u{u_start}"
+                preload_map[buf_idx] = f"u{u_start}"
             else:
-                mapping[buf_idx] = f"u{u_start}..u{u_start + words - 1}"
-    return mapping
+                preload_map[buf_idx] = f"u{u_start}..u{u_start + words - 1}"
+    return (pointer_map, preload_map)
 
 
 def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
@@ -333,7 +352,8 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
     reflection_args: List[ArgumentReflection] = []
     stats: List[CompilerStat] = []
     unverified_fields: Dict[str, Dict[str, Dict[str, object]]] = {}
-    buf_uniform_map: Dict[int, str] = {}
+    buf_pointer_map: Dict[int, str] = {}
+    buf_preload_map: Dict[int, str] = {}
 
     if "__GPU_METADATA" in sections and sections["__GPU_METADATA"]:
         gm_root = FlatBuffer(sections["__GPU_METADATA"]).root_table()
@@ -355,7 +375,7 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
             has_barrier = bool(barrier_flag) if barrier_flag is not None else False
             dyn_tg_bytes = gm_f0.read_u32(9)
             uses_dynamic_tg = dyn_tg_bytes is not None and dyn_tg_bytes > 0
-            buf_uniform_map = _extract_buffer_uniform_map(gm_f0)
+            buf_pointer_map, buf_preload_map = _extract_buffer_uniform_maps(gm_f0)
             unv = _collect_unverified_fields(gm_f0, _VERIFIED_GPU_MD_F0_FIELDS)
             if unv:
                 unverified_fields["__GPU_METADATA.f0"] = unv
@@ -433,9 +453,16 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
                 type_str = type_name if type_name is not None else ""
                 name_str = arg_name if arg_name is not None else ""
 
-                uniform_reg: Optional[str] = None
-                if addr_str in ("device", "constant") and idx_val in buf_uniform_map:
-                    uniform_reg = buf_uniform_map[idx_val]
+                pointer_uniform_reg: Optional[str] = None
+                preload_uniform_reg: Optional[str] = None
+                if addr_str in ("device", "constant"):
+                    if idx_val in buf_pointer_map:
+                        pointer_uniform_reg = buf_pointer_map[idx_val]
+                    if idx_val in buf_preload_map:
+                        preload_uniform_reg = buf_preload_map[idx_val]
+                uniform_reg: Optional[str] = (
+                    preload_uniform_reg if preload_uniform_reg is not None else pointer_uniform_reg
+                )
 
                 bindings.append(
                     BufferBinding(
@@ -446,6 +473,8 @@ def extract_metadata(binary: KernelBinary) -> PipelineMetadata:
                         access=access_str,
                         element_size=elem_size,
                         uniform_reg=uniform_reg,
+                        pointer_uniform_reg=pointer_uniform_reg,
+                        preload_uniform_reg=preload_uniform_reg,
                     )
                 )
                 arg_kind = "threadgroup" if addr_str == "threadgroup" else "buffer"
@@ -526,11 +555,14 @@ def _preamble_inst_writes_uniform(inst: Instruction) -> bool:
     """Return True if a preamble instruction targets the uniform register file ``uN``.
 
     Empirically verified across ``probes.metadata`` (``buf_with_const_u32``,
-    ``preamble_const_expr``), ``probes.conditions`` (``u32_uni_imm_*``), and
-    multi-uniform MPP preambles:
+    ``preamble_const_expr``, ``preamble_f32_mul_u``, ``preamble_f32_add_u``,
+    ``preamble_select_u``, ``preamble_mov4_u``), ``probes.conditions`` (``u32_uni_imm_*``),
+    and multi-uniform MPP preambles:
     - 4-byte ``mov`` (``b0 & 0x07 == 3``) with bit 26 (``b3 & 0x04``) set.
     - 10-byte ``bitop`` with bit 38 (``b4 & 0x40``) set.
     - Extended 3-byte-header ALU instructions with bit 33 (``b4 & 0x02``) clear.
+    - Extended ``f32_alu`` / ``f16_alu`` (excluding 4-byte short and 6-byte ``ffma``) with
+      bit 6 of the half-select byte (``raw[6]`` on 8/10/12-byte ``ffma``, ``raw[4]`` otherwise) set.
     """
     raw = inst.raw
     if inst.mnemonic == "mov" and len(raw) == 4 and (raw[0] & 0x07) == 3:
@@ -539,7 +571,77 @@ def _preamble_inst_writes_uniform(inst: Instruction) -> bool:
         return (raw[4] & 0x40) != 0
     if inst.mnemonic in _PREAMBLE_EXT_UNIFORM_MNEMONICS and len(raw) >= 8:
         return (raw[4] & 0x02) == 0
+    if inst.mnemonic in ("f32_alu", "f16_alu") and len(raw) >= 6:
+        sub = raw[2] & 0x03
+        if sub == 2 and len(raw) == 6:
+            return False
+        half_byte = raw[6] if (sub == 2 and len(raw) >= 8) else raw[4]
+        return (half_byte & 0x40) != 0
     return False
+
+
+def _rewrite_dst_operand_text(operands: str, old_token: str, new_token: str) -> str:
+    """Replace the destination register token in ``operands`` without touching source operands."""
+    if "," in operands:
+        head, tail = operands.split(",", 1)
+        sep = ","
+    else:
+        head = operands
+        tail = ""
+        sep = ""
+    parts = head.rsplit(" ", 1)
+    if len(parts) == 2 and parts[1] == old_token:
+        return f"{parts[0]} {new_token}{sep}{tail}"
+    if head == old_token:
+        return f"{new_token}{sep}{tail}"
+    return operands
+
+
+def _rewrite_preamble_instruction(inst: Instruction) -> Instruction:
+    """Rewrite preamble-specific uniform reads and uniform destinations on one instruction.
+
+    In ``_agc.main.constant_program``, the ``0x0c 0x8x`` ``mov`` form reads the preamble's
+    input uniform slots (``u4..u15``) rather than per-thread spill memory (``sN``), and
+    uniform-targeting ALU instructions write ``uN`` rather than ``rN``.
+    """
+    if inst.is_unknown:
+        return inst
+
+    reads = inst.reads
+    writes = inst.writes
+    operands = inst.operands
+    changed = False
+
+    if inst.mnemonic == "mov" and any(reg.file == "s" for reg in reads):
+        new_reads: List[Register] = []
+        for reg in reads:
+            if reg.file == "s":
+                u_reg = reg_u(reg.index, width=reg.width, half=reg.half, count=reg.count)
+                new_reads.append(u_reg)
+                old_tok = reg.format()
+                new_tok = u_reg.format()
+                if operands.endswith(f", {old_tok}"):
+                    operands = operands[: -len(old_tok)] + new_tok
+                changed = True
+            else:
+                new_reads.append(reg)
+        reads = tuple(new_reads)
+
+    if _preamble_inst_writes_uniform(inst) and any(reg.file == "r" for reg in writes):
+        new_writes: List[Register] = []
+        for reg in writes:
+            if reg.file == "r":
+                u_reg = reg_u(reg.index, width=reg.width, half=reg.half, count=reg.count)
+                new_writes.append(u_reg)
+                operands = _rewrite_dst_operand_text(operands, reg.format(), u_reg.format())
+                changed = True
+            else:
+                new_writes.append(reg)
+        writes = tuple(new_writes)
+
+    if not changed:
+        return inst
+    return replace(inst, operands=operands, reads=reads, writes=writes)
 
 
 def _uniform_reg_sort_key(reg: Register) -> Tuple[int, int, str]:
@@ -580,11 +682,20 @@ def decode_preamble(
         name=binary.name,
         kernel_index=binary.kernel_index,
     )
-    res = decode(pre_binary, isa=isa)
+    raw_res = decode(pre_binary, isa=isa)
 
-    last_active = len(res.instructions)
-    while last_active > 0 and res.instructions[last_active - 1].mnemonic == "nop":
+    last_active = len(raw_res.instructions)
+    while last_active > 0 and raw_res.instructions[last_active - 1].mnemonic == "nop":
         last_active -= 1
+
+    rewritten_insts: List[Instruction] = []
+    for idx, inst in enumerate(raw_res.instructions):
+        if idx < last_active:
+            rewritten_insts.append(_rewrite_preamble_instruction(inst))
+        else:
+            rewritten_insts.append(inst)
+
+    res = replace(raw_res, instructions=tuple(rewritten_insts))
 
     active_bytes = 0
     for idx in range(last_active):
@@ -597,13 +708,12 @@ def decode_preamble(
     written_uniforms: Dict[str, Register] = {}
     for idx in range(last_active):
         inst = res.instructions[idx]
-        if not _preamble_inst_writes_uniform(inst):
-            continue
         for reg in inst.writes:
-            u_reg = reg_u(reg.index, width=reg.width, half=reg.half, count=reg.count)
-            label = u_reg.format()
+            if reg.file != "u":
+                continue
+            label = reg.format()
             if label not in written_uniforms:
-                written_uniforms[label] = u_reg
+                written_uniforms[label] = reg
 
     sorted_uniforms = tuple(
         u_reg.format()
@@ -655,7 +765,16 @@ def format_metadata(meta: PipelineMetadata) -> str:
         lines.append("  bindings:")
         for b in meta.bindings:
             sz_str = f" size={b.element_size}" if b.element_size is not None else ""
-            u_str = f" @ {b.uniform_reg}" if b.uniform_reg is not None else ""
+            if (
+                b.pointer_uniform_reg is not None
+                and b.preload_uniform_reg is not None
+                and b.pointer_uniform_reg != b.preload_uniform_reg
+            ):
+                u_str = f" @ {b.preload_uniform_reg} (ptr {b.pointer_uniform_reg})"
+            elif b.uniform_reg is not None:
+                u_str = f" @ {b.uniform_reg}"
+            else:
+                u_str = ""
             lines.append(
                 f"    [{b.index}] {b.address_space} {b.access} {b.type_name} {b.name}{sz_str}{u_str}"
             )
@@ -694,17 +813,20 @@ def metadata_to_dict(meta: PipelineMetadata) -> Dict[str, object]:
     """Serialize :class:`PipelineMetadata` into a JSON-compatible dictionary."""
     bindings_list: List[Dict[str, object]] = []
     for b in meta.bindings:
-        bindings_list.append(
-            {
-                "index": b.index,
-                "name": b.name,
-                "type_name": b.type_name,
-                "address_space": b.address_space,
-                "access": b.access,
-                "element_size": b.element_size,
-                "uniform_reg": b.uniform_reg,
-            }
-        )
+        entry: Dict[str, object] = {
+            "index": b.index,
+            "name": b.name,
+            "type_name": b.type_name,
+            "address_space": b.address_space,
+            "access": b.access,
+            "element_size": b.element_size,
+            "uniform_reg": b.uniform_reg,
+        }
+        if b.pointer_uniform_reg is not None:
+            entry["pointer_uniform_reg"] = b.pointer_uniform_reg
+        if b.preload_uniform_reg is not None:
+            entry["preload_uniform_reg"] = b.preload_uniform_reg
+        bindings_list.append(entry)
 
     refl_list: List[Dict[str, object]] = []
     for arg in meta.reflection_args:
@@ -779,6 +901,100 @@ def preamble_to_dict(preamble: PreambleSummary) -> Dict[str, object]:
     }
 
 
+@dataclass(frozen=True)
+class RegisterBoundsViolation:
+    """Single decoded register reference exceeding hardware allocation metadata.
+
+    Attributes:
+        offset: Instruction byte offset in ``__text``.
+        mnemonic: Instruction mnemonic.
+        operand: Formatted register operand text.
+        file: Storage file (``"r"``, ``"u"``, or ``"s"``).
+        register_word: Highest 32-bit word index referenced by the operand.
+        limit: Exclusive upper bound in 32-bit words (``gpr_count``, ``uniform_reg_count``,
+            or ``spill_bytes // 4``).
+    """
+
+    offset: int
+    mnemonic: str
+    operand: str
+    file: str
+    register_word: int
+    limit: int
+
+    def format(self) -> str:
+        """Format this violation as a concise one-line diagnostic."""
+        return (
+            f"0x{self.offset:04x} {self.mnemonic} {self.operand}: "
+            f"{self.file}{self.register_word} >= {self.limit}"
+        )
+
+
+def check_register_bounds(
+    result: DecodeResult,
+    meta: PipelineMetadata,
+) -> Tuple[RegisterBoundsViolation, ...]:
+    """Validate decoded register operands against ``__GPU_METADATA`` resource counts.
+
+    Checks that every non-unknown instruction operand stays within the kernel's
+    allocated GPRs (``max_r < gpr_count``), uniform registers (``max_u < uniform_reg_count``),
+    and per-thread spill slots (``(max_s + 1) * 4 <= spill_bytes``).
+
+    Args:
+        result: Decoded instruction stream for ``_agc.main``.
+        meta: Extracted :class:`PipelineMetadata` for the same kernel.
+
+    Returns:
+        Tuple of :class:`RegisterBoundsViolation` entries (empty when all operands fit).
+    """
+    violations: List[RegisterBoundsViolation] = []
+    for inst in result.instructions:
+        if inst.is_unknown:
+            continue
+        for reg in inst.reads + inst.writes:
+            slots = reg.half_slots()
+            if not slots:
+                continue
+            max_word = max(slots) // 2
+            if reg.file == "r" and meta.gpr_count is not None:
+                if max_word >= meta.gpr_count:
+                    violations.append(
+                        RegisterBoundsViolation(
+                            offset=inst.offset,
+                            mnemonic=inst.mnemonic,
+                            operand=reg.format(),
+                            file="r",
+                            register_word=max_word,
+                            limit=meta.gpr_count,
+                        )
+                    )
+            elif reg.file == "u" and meta.uniform_reg_count is not None:
+                if max_word >= meta.uniform_reg_count:
+                    violations.append(
+                        RegisterBoundsViolation(
+                            offset=inst.offset,
+                            mnemonic=inst.mnemonic,
+                            operand=reg.format(),
+                            file="u",
+                            register_word=max_word,
+                            limit=meta.uniform_reg_count,
+                        )
+                    )
+            elif reg.file == "s" and meta.spill_bytes is not None:
+                if (max_word + 1) * 4 > meta.spill_bytes:
+                    violations.append(
+                        RegisterBoundsViolation(
+                            offset=inst.offset,
+                            mnemonic=inst.mnemonic,
+                            operand=reg.format(),
+                            file="s",
+                            register_word=max_word,
+                            limit=meta.spill_bytes // 4,
+                        )
+                    )
+    return tuple(violations)
+
+
 def _parse_uniform_reg_index(token: str) -> Optional[int]:
     if not token.startswith("u"):
         return None
@@ -788,8 +1004,36 @@ def _parse_uniform_reg_index(token: str) -> Optional[int]:
     return int(rest)
 
 
+def _add_uniform_spec_labels(labels: Dict[int, str], ureg: str, base_name: str) -> None:
+    if ":" in ureg:
+        parts = ureg.split(":", 1)
+        start = _parse_uniform_reg_index(parts[0])
+        end = _parse_uniform_reg_index(parts[1])
+        if start is not None and end is not None and end >= start:
+            for u_idx in range(start, end + 1):
+                labels[u_idx] = base_name
+    elif ".." in ureg:
+        parts = ureg.split("..", 1)
+        start = _parse_uniform_reg_index(parts[0])
+        end = _parse_uniform_reg_index(parts[1])
+        if start is not None and end is not None and end >= start:
+            for u_idx in range(start, end + 1):
+                offset = u_idx - start
+                if offset == 0:
+                    labels[u_idx] = base_name
+                else:
+                    labels[u_idx] = f"{base_name}[+{offset}]"
+    else:
+        start = _parse_uniform_reg_index(ureg)
+        if start is not None:
+            labels[start] = base_name
+
+
 def uniform_binding_labels(meta: PipelineMetadata) -> Dict[int, str]:
     """Map 32-bit uniform register indices to human-readable buffer/constant parameter names.
+
+    Includes both 64-bit pointer pairs (``pointer_uniform_reg``) and inline preloaded
+    uniform words (``preload_uniform_reg``) when both exist for a binding.
 
     Args:
         meta: Extracted :class:`PipelineMetadata`.
@@ -800,31 +1044,15 @@ def uniform_binding_labels(meta: PipelineMetadata) -> Dict[int, str]:
     """
     labels: Dict[int, str] = {}
     for binding in meta.bindings:
-        ureg = binding.uniform_reg
-        if ureg is None:
-            continue
         base_name = binding.name if binding.name else f"buf{binding.index}"
-        if ":" in ureg:
-            parts = ureg.split(":", 1)
-            start = _parse_uniform_reg_index(parts[0])
-            end = _parse_uniform_reg_index(parts[1])
-            if start is not None and end is not None and end >= start:
-                for u_idx in range(start, end + 1):
-                    labels[u_idx] = base_name
-        elif ".." in ureg:
-            parts = ureg.split("..", 1)
-            start = _parse_uniform_reg_index(parts[0])
-            end = _parse_uniform_reg_index(parts[1])
-            if start is not None and end is not None and end >= start:
-                for u_idx in range(start, end + 1):
-                    offset = u_idx - start
-                    if offset == 0:
-                        labels[u_idx] = base_name
-                    else:
-                        labels[u_idx] = f"{base_name}[+{offset}]"
-        else:
-            start = _parse_uniform_reg_index(ureg)
-            if start is not None:
-                labels[start] = base_name
+        specs: List[str] = []
+        if binding.pointer_uniform_reg is not None:
+            specs.append(binding.pointer_uniform_reg)
+        if binding.preload_uniform_reg is not None and binding.preload_uniform_reg not in specs:
+            specs.append(binding.preload_uniform_reg)
+        if not specs and binding.uniform_reg is not None:
+            specs.append(binding.uniform_reg)
+        for ureg in specs:
+            _add_uniform_spec_labels(labels, ureg, base_name)
     return labels
 

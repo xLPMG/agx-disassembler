@@ -23,6 +23,7 @@ from agx_disasm.isadoc import (
     split_provenance,
 )
 from agx_disasm.macho import KernelBinary
+from agx_disasm.metadata import PipelineMetadata, check_register_bounds
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -298,6 +299,34 @@ class IsaDocTests(unittest.TestCase):
             )
             res = decode(kb)
             self.assertEqual(res.unknown_bytes, 0, f"{kernel.label} has unknown bytes")
+            if (
+                kernel.gpr_count is not None
+                or kernel.uniform_reg_count is not None
+                or kernel.spill_bytes is not None
+            ):
+                bounds_meta = PipelineMetadata(
+                    kernel_name=kernel.entry,
+                    stage="compute",
+                    entry_symbol="agc.main",
+                    preamble_symbol="",
+                    gpr_count=kernel.gpr_count,
+                    uniform_reg_count=kernel.uniform_reg_count,
+                    threadgroup_memory_bytes=None,
+                    spill_bytes=kernel.spill_bytes,
+                    max_total_threads_per_threadgroup=None,
+                    has_barrier=None,
+                    uses_dynamic_threadgroup_memory=None,
+                    bindings=(),
+                    reflection_args=(),
+                    stats=(),
+                    present_sections=(),
+                    unverified_fields={},
+                )
+                self.assertEqual(
+                    check_register_bounds(res, bounds_meta),
+                    (),
+                    f"{kernel.label} has register-bounds violations",
+                )
             cfg = build_cfg(res)
             df = analyze_dataflow(cfg)
             expected_li = known_cfg_infeasible[kernel.label] if kernel.label in known_cfg_infeasible else ()

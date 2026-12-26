@@ -15,6 +15,7 @@ if str(SRC_DIR) not in sys.path:
 from agx_disasm.cfg import build_cfg
 from agx_disasm.decoder import decode
 from agx_disasm.macho import extract_kernels
+from agx_disasm.metadata import check_register_bounds, extract_metadata
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Report decode coverage on a corpus of .archive files.")
@@ -48,10 +49,12 @@ def main() -> int:
     total_insts = 0
     total_unknown_spans = 0
     total_bad_branches = 0
+    total_bad_regs = 0
+    reg_violation_samples: list[str] = []
 
     header = (
         f"{'file':<36s} {'arch':<14s} {'insts':>6s} {'unk_sp':>6s} {'bytes':>6s} {'dec':>6s} "
-        f"{'unk':>6s} {'cov%':>6s} {'blk':>4s} {'loop':>4s} {'bad_br':>6s}"
+        f"{'unk':>6s} {'cov%':>6s} {'blk':>4s} {'loop':>4s} {'bad_br':>6s} {'bad_rg':>6s}"
     )
     if not args.summary:
         print(header)
@@ -65,11 +68,21 @@ def main() -> int:
             total_kernels += 1
             result = decode(binary)
             cfg = build_cfg(result)
+            meta = extract_metadata(binary)
+            reg_violations = check_register_bounds(result, meta)
             total_scanned += result.total_bytes
             total_decoded += result.decoded_bytes
             total_insts += result.decoded_instruction_count
             total_unknown_spans += result.unknown_span_count
             total_bad_branches += len(result.invalid_branch_targets)
+            total_bad_regs += len(reg_violations)
+
+            row_label = archive_path.name
+            if len(kernels) > 1:
+                row_label = f"{archive_path.name}:{binary.name or binary.kernel_index}"
+            for viol in reg_violations:
+                if len(reg_violation_samples) < max(args.top, 10):
+                    reg_violation_samples.append(f"{row_label} {viol.format()}")
 
             for inst in result.instructions:
                 if not inst.is_unknown:
@@ -78,9 +91,6 @@ def main() -> int:
                     prefix_counts[inst.raw[idx : idx + 2].hex()] += 1
 
             if not args.summary:
-                row_label = archive_path.name
-                if len(kernels) > 1:
-                    row_label = f"{archive_path.name}:{binary.name or binary.kernel_index}"
                 if args.max_rows == 0 or shown_rows < args.max_rows:
                     print(
                         f"{row_label:<36s} {result.arch:<14s} "
@@ -88,7 +98,7 @@ def main() -> int:
                         f"{result.total_bytes:>6d} {result.decoded_bytes:>6d} "
                         f"{result.unknown_bytes:>6d} {result.coverage_pct:>5.1f}% "
                         f"{len(cfg.blocks):>4d} {len(cfg.loops):>4d} "
-                        f"{len(result.invalid_branch_targets):>6d}"
+                        f"{len(result.invalid_branch_targets):>6d} {len(reg_violations):>6d}"
                     )
                     shown_rows += 1
                 else:
@@ -103,8 +113,13 @@ def main() -> int:
         f"Total archives={len(archives)} kernels={total_kernels} insts={total_insts} "
         f"unk_spans={total_unknown_spans} bytes={total_scanned} decoded={total_decoded} "
         f"unknown={total_scanned - total_decoded} coverage={overall_pct:.1f}% "
-        f"bad_br={total_bad_branches}"
+        f"bad_br={total_bad_branches} bad_reg={total_bad_regs}"
     )
+
+    if reg_violation_samples:
+        print(f"\nRegister-bounds violations (showing {len(reg_violation_samples)} of {total_bad_regs}):")
+        for sample in reg_violation_samples:
+            print(f"  {sample}")
 
     if prefix_counts and args.top > 0:
         print(f"\nTop {args.top} unknown 2-byte aligned chunks (by occurrence count):")

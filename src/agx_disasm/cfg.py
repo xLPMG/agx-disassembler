@@ -2,7 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 from agx_disasm.decoder import DecodeResult, Instruction, format_instruction
 
@@ -293,13 +293,26 @@ def _condition_from_op(
     )
 
 
+def _extract_pred_token(operands: str) -> Optional[str]:
+    """Extract a ``pN`` predicate register token from an ``icmp``/``icmpsel``/``if_icmp`` operand string."""
+    first = operands.split(",", 1)[0].strip()
+    tokens = first.split()
+    if not tokens:
+        return None
+    cand = tokens[-1]
+    if len(cand) >= 2 and cand[0] == "p" and cand[1:].isdigit():
+        return cand
+    return None
+
+
 def _derive_branch_conditions(
     group: List[Instruction],
 ) -> Tuple[Optional[EdgeCondition], Optional[EdgeCondition]]:
     """Derive ``(taken_cond, fallthrough_cond)`` for a conditional ``jmp_exec_*`` block.
 
     Only returns conditions when backed by verified ``icmp`` and ``if_icmp``/``while_icmp``
-    instructions in the same basic block; returns ``(None, None)`` otherwise.
+    instructions targeting the same predicate register in the same basic block; returns
+    ``(None, None)`` otherwise.
     """
     if len(group) < 2:
         return (None, None)
@@ -325,24 +338,25 @@ def _derive_branch_conditions(
         exec_invert = True
     else:
         return (None, None)
+    exec_pred = _extract_pred_token(exec_inst.operands)
 
     cmp_inst: Optional[Instruction] = None
     for idx in range(exec_idx - 1, -1, -1):
         inst = group[idx]
         if inst.mnemonic == "icmp":
-            cmp_inst = inst
-            break
+            cmp_pred = _extract_pred_token(inst.operands)
+            if exec_pred is None or cmp_pred == exec_pred:
+                cmp_inst = inst
+                break
+            continue
+        if inst.mnemonic == "icmpsel" and not inst.writes:
+            pred_written = _extract_pred_token(inst.operands)
+            if exec_pred is None or pred_written == exec_pred:
+                return (None, None)
+            continue
         if inst.mnemonic in ("if_icmp", "while_icmp", "else_icmp", "pop_exec", "jmp_exec_none", "jmp_exec_any"):
             return (None, None)
     if cmp_inst is None or cmp_inst.subop not in _ICMP_SYMBOL:
-        return (None, None)
-
-    # Skip float inline immediates until values beyond 0.0f are verified.
-    if (
-        cmp_inst.subop in _FLOAT_ICMP_OPS
-        and cmp_inst.immediates
-        and cmp_inst.immediates[0].width == 7
-    ):
         return (None, None)
 
     parts = cmp_inst.operands.split(",")
@@ -373,6 +387,114 @@ def _derive_branch_conditions(
     taken_cond = _condition_from_op(cmp_inst.subop, taken_is_true, lhs_txt, rhs_txt, lhs_u, rhs_u)
     fall_cond = _condition_from_op(cmp_inst.subop, fall_is_true, lhs_txt, rhs_txt, lhs_u, rhs_u)
     return (taken_cond, fall_cond)
+
+
+@dataclass(frozen=True)
+class PredicatedRegion:
+    """Intra-block predicated execution region delimited by ``if_icmp``/``else_icmp``/``pop_exec``.
+
+    Attributes:
+        then_nodes: Ordered sequence of instructions or nested :class:`PredicatedRegion` nodes
+            executing under the ``if`` mask (or under an unmatched ``else_icmp`` mask when
+            ``is_unmatched_else`` is True).
+        else_nodes: Optional ordered sequence executing under the flipped ``else_icmp`` mask.
+            When None, inactive lanes bypass ``then_nodes`` unchanged.
+        is_unmatched_else: True if this region opened at an ``else_icmp`` whose matching
+            ``if_icmp`` lived in an earlier basic block.
+    """
+
+    then_nodes: Tuple["BlockNode", ...]
+    else_nodes: Optional[Tuple["BlockNode", ...]] = None
+    is_unmatched_else: bool = False
+
+
+BlockNode = Union[Instruction, PredicatedRegion]
+
+
+class _OpenPredFrame:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.then_nodes: List[BlockNode] = []
+        self.else_nodes: Optional[List[BlockNode]] = None
+
+
+def build_predicated_block_nodes(instructions: Tuple[Instruction, ...]) -> Tuple[BlockNode, ...]:
+    """Structure a basic block's instructions into nested intra-block predicated regions.
+
+    ``if_icmp`` (excluding ``loop_push`` and instructions immediately followed by a CFG
+    branch), ``else_icmp``, and ``pop_exec`` delimit SIMT execution-mask regions within a
+    single basic block so dataflow and scoreboard analyses preserve inactive-lane state.
+
+    Args:
+        instructions: Ordered instructions in one :class:`BasicBlock`.
+
+    Returns:
+        Tuple of :class:`Instruction` and :class:`PredicatedRegion` nodes in program order.
+    """
+    root: List[BlockNode] = []
+    stack: List[_OpenPredFrame] = []
+
+    def current_list() -> List[BlockNode]:
+        if not stack:
+            return root
+        top = stack[-1]
+        if top.else_nodes is not None:
+            return top.else_nodes
+        return top.then_nodes
+
+    def close_top_frame() -> None:
+        frame = stack.pop()
+        target = current_list()
+        if frame.kind == "loop_push":
+            target.extend(frame.then_nodes)
+        elif frame.kind == "if":
+            else_tuple = tuple(frame.else_nodes) if frame.else_nodes is not None else None
+            target.append(
+                PredicatedRegion(
+                    then_nodes=tuple(frame.then_nodes),
+                    else_nodes=else_tuple,
+                    is_unmatched_else=False,
+                )
+            )
+        else:
+            target.append(
+                PredicatedRegion(
+                    then_nodes=tuple(frame.then_nodes),
+                    else_nodes=None,
+                    is_unmatched_else=True,
+                )
+            )
+
+    total = len(instructions)
+    for idx, inst in enumerate(instructions):
+        next_is_branch = (idx + 1 < total) and (instructions[idx + 1].kind == "branch")
+        if inst.mnemonic == "if_icmp" and inst.kind == "sync":
+            current_list().append(inst)
+            if inst.subop == "loop_push":
+                stack.append(_OpenPredFrame("loop_push"))
+            elif not next_is_branch:
+                stack.append(_OpenPredFrame("if"))
+        elif inst.mnemonic == "else_icmp" and inst.kind == "sync":
+            if stack and stack[-1].kind == "if" and stack[-1].else_nodes is None:
+                stack[-1].else_nodes = [inst]
+            else:
+                current_list().append(inst)
+                if not next_is_branch:
+                    stack.append(_OpenPredFrame("unmatched_else"))
+        elif inst.mnemonic == "pop_exec" and inst.kind == "sync":
+            pop_count = inst.immediates[0].value if inst.immediates else 1
+            if pop_count < 1:
+                pop_count = 1
+            for _ in range(min(pop_count, len(stack))):
+                close_top_frame()
+            current_list().append(inst)
+        else:
+            current_list().append(inst)
+
+    while stack:
+        close_top_frame()
+
+    return tuple(root)
 
 
 def build_cfg(result: DecodeResult) -> CFG:

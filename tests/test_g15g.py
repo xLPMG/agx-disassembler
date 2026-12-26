@@ -64,9 +64,16 @@ class G15gIsaTests(unittest.TestCase):
         sb = analyze_scoreboard(cfg, df)
         self.assertEqual(df.blocks[cfg.entry].live_in, ())
         self.assertEqual(sb.total_async_producers, 2)
-        by_prod = {dep.producer_offset: dep for dep in sb.dependencies}
+        self.assertEqual(sb.high_stall_count, 2)
+        by_prod = {dep.producer_offset: dep for dep in sb.dependencies if dep.consumer_offset != 0x28}
         self.assertEqual(by_prod[0x00].wait_offset, 0x04)
+        self.assertEqual(by_prod[0x00].inst_distance, 0)
+        self.assertEqual(by_prod[0x00].alu_between, 0)
+        self.assertEqual(by_prod[0x00].severity, "high")
         self.assertEqual(by_prod[0x0C].wait_offset, 0x1A)
+        self.assertEqual(by_prod[0x0C].inst_distance, 0)
+        self.assertEqual(by_prod[0x0C].alu_between, 0)
+        self.assertEqual(by_prod[0x0C].severity, "high")
 
     def test_inherited_rules_distinguish_verified_vs_unverified_mpp_provenance(self) -> None:
         g15g = get_isa("applegpu_g15g")

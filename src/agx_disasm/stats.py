@@ -12,7 +12,30 @@ from agx_disasm.macho import KernelBinary
 GroupBy = Literal["all", "kind", "mnemonic", "subop"]
 
 _FP_ALU_MNEMONICS = frozenset({"f32_alu", "f16_alu", "sfu", "conv"})
+_FP_CMP_SUBOPS = frozenset(
+    {
+        "fmin",
+        "fmax",
+        "feq",
+        "fne",
+        "flt",
+        "fgt",
+        "fle",
+        "fge",
+        "fnle",
+        "fnge",
+    }
+)
 _MOV_SR_MNEMONICS = frozenset({"get_sr", "mov", "mov_imm8", "mov_imm32"})
+
+
+def _is_fp_alu(inst: Instruction) -> bool:
+    if inst.mnemonic in _FP_ALU_MNEMONICS:
+        return True
+    if inst.mnemonic in ("icmp", "icmpsel") and inst.subop:
+        if inst.subop in _FP_CMP_SUBOPS or inst.subop.startswith("fcmpsel."):
+            return True
+    return False
 
 
 def subop_label(inst: Instruction) -> str:
@@ -262,7 +285,7 @@ def count_instructions(
         elif inst.kind in ("branch", "sync", "stop"):
             ctrl += 1
         elif inst.kind == "alu":
-            if inst.mnemonic in _FP_ALU_MNEMONICS:
+            if _is_fp_alu(inst):
                 fp_alu += 1
             elif inst.mnemonic in _MOV_SR_MNEMONICS:
                 mov_sr += 1

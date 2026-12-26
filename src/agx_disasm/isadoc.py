@@ -26,7 +26,8 @@ from agx_disasm.isa import (
 from agx_disasm.isa.g15s import SR_NAMES
 from agx_disasm.macho import KernelBinary
 
-CORPUS_FORMAT = 1
+CORPUS_FORMAT = 2
+_SUPPORTED_CORPUS_FORMATS = (1, 2)
 MAX_EXAMPLES = 12
 MIN_EXAMPLES = 4
 MAX_UNKNOWN_PREFIXES = 20
@@ -60,6 +61,9 @@ class ProbeKernel:
         arch: GPU architecture slice the kernel was compiled for.
         sha256: SHA-256 of the source archive reported by ``extract_kernel``.
         main: Raw bytes from ``_agc.main`` to the end of ``__text``.
+        gpr_count: Optional allocated 32-bit GPR count from ``__GPU_METADATA``.
+        uniform_reg_count: Optional allocated 32-bit uniform register count.
+        spill_bytes: Optional per-thread spill/stack allocation in bytes.
     """
 
     family: str
@@ -68,6 +72,9 @@ class ProbeKernel:
     arch: str
     sha256: str
     main: bytes
+    gpr_count: Optional[int] = None
+    uniform_reg_count: Optional[int] = None
+    spill_bytes: Optional[int] = None
 
     @property
     def label(self) -> str:
@@ -98,24 +105,29 @@ def dump_probe_corpus(kernels: Sequence[ProbeKernel]) -> str:
         Deterministic JSON text terminated by a newline.
     """
     ordered = sorted(kernels, key=lambda k: (k.arch, k.family, k.name))
-    entries: List[Dict[str, str]] = []
+    entries: List[Dict[str, object]] = []
     for kernel in ordered:
-        entries.append(
-            {
-                "arch": kernel.arch,
-                "entry": kernel.entry,
-                "family": kernel.family,
-                "main_hex": kernel.main.hex(),
-                "name": kernel.name,
-                "sha256": kernel.sha256,
-            }
-        )
+        entry: Dict[str, object] = {
+            "arch": kernel.arch,
+            "entry": kernel.entry,
+            "family": kernel.family,
+            "main_hex": kernel.main.hex(),
+            "name": kernel.name,
+            "sha256": kernel.sha256,
+        }
+        if kernel.gpr_count is not None:
+            entry["gpr_count"] = kernel.gpr_count
+        if kernel.uniform_reg_count is not None:
+            entry["uniform_reg_count"] = kernel.uniform_reg_count
+        if kernel.spill_bytes is not None:
+            entry["spill_bytes"] = kernel.spill_bytes
+        entries.append(entry)
     payload = {"format": CORPUS_FORMAT, "kernels": entries}
     return json.dumps(payload, indent=1, sort_keys=True) + "\n"
 
 
 def load_probe_corpus(text: str) -> Tuple[ProbeKernel, ...]:
-    """Parse the JSON probe corpus format.
+    """Parse the JSON probe corpus format (format 1 or 2).
 
     Args:
         text: JSON text produced by :func:`dump_probe_corpus`.
@@ -132,9 +144,11 @@ def load_probe_corpus(text: str) -> Tuple[ProbeKernel, ...]:
         raise ValueError(f"Invalid probe corpus JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError("Probe corpus must be a JSON object")
-    if "format" not in payload or payload["format"] != CORPUS_FORMAT:
+    if "format" not in payload or payload["format"] not in _SUPPORTED_CORPUS_FORMATS:
         found = payload["format"] if "format" in payload else None
-        raise ValueError(f"Unsupported probe corpus format {found!r} (expected {CORPUS_FORMAT})")
+        raise ValueError(
+            f"Unsupported probe corpus format {found!r} (expected one of {_SUPPORTED_CORPUS_FORMATS})"
+        )
     if "kernels" not in payload or not isinstance(payload["kernels"], list):
         raise ValueError("Probe corpus 'kernels' must be a list")
     entries = payload["kernels"]
@@ -153,6 +167,16 @@ def load_probe_corpus(text: str) -> Tuple[ProbeKernel, ...]:
             raise ValueError(
                 f"Probe corpus kernel #{index} ({fields['family']}:{fields['name']}) has invalid main_hex"
             ) from exc
+        opt_ints: Dict[str, Optional[int]] = {}
+        for int_key in ("gpr_count", "uniform_reg_count", "spill_bytes"):
+            if int_key not in entry or entry[int_key] is None:
+                opt_ints[int_key] = None
+            elif isinstance(entry[int_key], int) and not isinstance(entry[int_key], bool) and entry[int_key] >= 0:
+                opt_ints[int_key] = entry[int_key]
+            else:
+                raise ValueError(
+                    f"Probe corpus kernel #{index} ({fields['family']}:{fields['name']}) has invalid {int_key!r}"
+                )
         kernels.append(
             ProbeKernel(
                 family=fields["family"],
@@ -161,6 +185,9 @@ def load_probe_corpus(text: str) -> Tuple[ProbeKernel, ...]:
                 arch=fields["arch"],
                 sha256=fields["sha256"],
                 main=main,
+                gpr_count=opt_ints["gpr_count"],
+                uniform_reg_count=opt_ints["uniform_reg_count"],
+                spill_bytes=opt_ints["spill_bytes"],
             )
         )
     return tuple(kernels)
@@ -689,10 +716,13 @@ def _derived_overrides(profile: IsaProfile, base: IsaProfile) -> List[OpcodeSpec
 
 _EXT_SLOT_WAIT_RULES = (
     "device_atomic",
+    "threadgroup_atomic",
     "device_load",
     "threadgroup_load",
     "device_store",
     "threadgroup_store",
+    "local_load",
+    "local_store",
     "iadd_isub",
     "imad_imul",
     "asr",
@@ -700,6 +730,10 @@ _EXT_SLOT_WAIT_RULES = (
     "conv",
     "bitop_unary",
     "simd_shuffle",
+    "simd_reduce",
+    "sfu",
+    "if_icmp",
+    "while_icmp",
     "mma",
     "alu_17",
     "alu_17_ext",
@@ -852,11 +886,12 @@ def _render_overview(
     )
     lines.append("")
     lines.append(
-        f"- {_rule_link(base, 'if_icmp')}: byte 3 selects `if` (0x01), `if.not` (0x21), or "
-        "`loop_push` (0x1a)."
+        f"- {_rule_link(base, 'if_icmp')}: byte 3 selects `loop_push` (0x1a) or `if`/`if.not` on "
+        "predicate `p0` through `p7` (`(pred << 2) | (0x20 if inv else 0) | 0x01`)."
     )
     lines.append(
-        f"- {_rule_link(base, 'while_icmp')}: byte 3 selects `while` (0x02) or `while.not` (0x22)."
+        f"- {_rule_link(base, 'while_icmp')}: byte 3 selects `while`/`while.not` on predicate "
+        "`p0` through `p7` (`(pred << 2) | (0x20 if inv else 0) | 0x02`)."
     )
     lines.append(f"- {_rule_link(base, 'else_icmp')} and {_rule_link(base, 'pop_exec')} (count `n` in byte 3).")
     lines.append(
@@ -934,22 +969,24 @@ def _render_overview(
     )
     lines.append("")
     lines.append(
-        f"- {_rule_link(base, 'device_atomic')} bits 73-75 select a producer scoreboard slot: 0 "
-        "discards the result, 1-6 tag the scoreboard slot that a later slot wait names."
+        f"- Producer slots: {_rule_link(base, 'device_atomic')} bits 73-75 select a producer "
+        "scoreboard slot (0 discards the result, 1-6 tag the scoreboard slot); "
+        f"{_rule_link(base, 'device_load')} bits 70-72, {_rule_link(base, 'threadgroup_load')} "
+        f"bits 72-74, and {_rule_link(base, 'local_load')} bits 54-56 plus one tag slots 1-6."
     )
-    mov_text = "GPR `mov`"
+    mov_text = "spill-load `mov`"
     if slot_mov_links:
-        mov_text = f"GPR `mov` ({', '.join(slot_mov_links)})"
-    zero_text = "zero `mov`"
+        mov_text = f"spill-load `mov` ({', '.join(slot_mov_links)})"
+    zero_text = "short `mov`"
     if zero_mov_links:
-        zero_text = f"zero `mov` ({', '.join(zero_mov_links)})"
+        zero_text = f"short `mov` ({', '.join(zero_mov_links)})"
     lines.append(
-        f"- The {mov_text} that copies an r64+ register is a `move` producer with two slots: bits "
-        "29-31 plus one name the result slot that readers of the destination wait on, and bits 20, "
-        "25, and 26 (bit 20 lowest) plus one name the release slot that the next writer of the "
-        "source waits on. Release field 6 means no release slot, and field 7 selects "
-        f"{_rule_link(base, 'get_sr')}, which shares the bits 29-31 result slot as a `move` "
-        "producer."
+        f"- The {mov_text} that loads per-thread spill slot `s(64 * bank + slot)` into a GPR is a "
+        "`move` producer with two slots: bits 29-31 plus one name the result slot that readers of "
+        "the destination wait on, and bits 20, 25, and 26 (bit 20 lowest) plus one name the "
+        "release slot that the next writer of the source slot waits on. Release field 6 means no "
+        f"release slot, and field 7 selects {_rule_link(base, 'get_sr')}, which shares the bits "
+        "29-31 result slot as a `move` producer."
     )
     consumer_links: List[str] = []
     for name in _EXT_SLOT_WAIT_RULES:
@@ -958,15 +995,19 @@ def _render_overview(
     lines.append(
         f"- Slot waits: {_rule_link(base, 'wait')} byte-1 bits 2-7 wait on slots 1-6; 8-byte "
         f"{mov_text} and {_rule_link(base, 'bitop')} bits 45-47 wait on slots 1-3 and bits 61-63 "
-        f"on slots 4-6; bits 12-17 of {consumer_text} wait on slots 1-6; and bits "
+        f"on slots 4-6; {_rule_link(base, 'f32_alu')} and {_rule_link(base, 'f16_alu')} wait in "
+        "bits 5-7 of the last byte on 6-byte 2-source and 8-byte `ffma` forms, in bits 45-47 and "
+        "61-63 on 8-, 10-, and 12-byte 2-source forms, and in bits 61-63 and 77-79 on 10- and "
+        f"12-byte `ffma` forms; bits 12-17 of {consumer_text} wait on slots 1-6; and bits "
         f"29-31 of the {zero_text}, byte-5 bits 45-47 of 6-byte {_rule_link(base, 'icmp')} and "
         f"{_rule_link(base, 'icmpsel')}, and byte-7 bits 61-63 of 10-byte "
         f"{_rule_link(base, 'icmp')} and 8- and 10-byte {_rule_link(base, 'icmpsel')} each name "
         "one slot (1-6) to wait on. `SyncInfo.wait_mask` sets bit `s` for slot `s`."
     )
     lines.append(
-        "- Other producers carry no decoded slot field. Other wait bits are single verified bits "
-        "without slot numbers, and the producers that these waits drain are *unverified*."
+        f"- {_rule_link(base, 'mma')} and {_rule_link(base, 'threadgroup_atomic')} carry no "
+        "decoded producer slot field. Every verified wait field decodes directly to scoreboard "
+        "slots 1 through 6, as summarized in the table below."
     )
     lines.append("")
     lines.append("The following table summarizes the sync behaviour decoded in probe hits:")
@@ -997,8 +1038,8 @@ def _render_overview(
     lines.append("")
     lines.append(
         "Buffer bindings map each `[[buffer(N)]]` to the uniform registers holding its 64-bit "
-        "pointer (`root.f0.f4[]` entries with `f0 == 5`) or its preloaded constant words "
-        "(`root.f0.f2[]` entries with `f0 == 5`); see `src/agx_disasm/metadata.py`."
+        "pointer (`root.f0.f4[]` entries with `f0 == 5`), its preloaded constant words "
+        "(`root.f0.f2[]` entries with `f0 == 5`), or both; see `src/agx_disasm/metadata.py`."
     )
     lines.append("")
     return lines
@@ -1210,8 +1251,8 @@ def analyze_probe_corpus(
 
 
 def rule_has_unverified_bits(spec: OpcodeSpec) -> bool:
-    """Return True if the rule's provenance records unverified bits."""
-    return "unverified" in spec.provenance
+    """Return True if the rule's summary or provenance records unverified bits or semantics."""
+    return ("unverified" in spec.provenance) or ("unverified" in spec.summary)
 
 
 def rule_subop_counts(hits: Sequence[ProbeHit]) -> Dict[str, int]:
@@ -1465,7 +1506,7 @@ def _md_rule_index(reference: IsaReference) -> List[str]:
             f"{len(reference.hits_by_rule[index])} | {len(reference.probes_by_rule[index])} | {subop_text} |"
         )
     lines.append("")
-    lines.append("⚠ = provenance records unverified bits.")
+    lines.append("⚠ = rule summary or provenance records unverified bits or semantics.")
     lines.append("")
     return lines
 
@@ -1598,16 +1639,24 @@ def _md_known_unknowns(reference: IsaReference) -> List[str]:
     lines.append("")
     lines.append("### Rules with unverified bits")
     lines.append("")
-    lines.append("Each entry quotes the provenance item that marks bits as *unverified*.")
+    lines.append(
+        "Each entry quotes the provenance item or rule summary that marks bits or semantics as "
+        "*unverified*."
+    )
     lines.append("")
     any_unverified = False
     for index in range(rule_count):
         spec = base.opcodes[index]
+        matched_prov = False
         for item in split_provenance(spec.provenance):
             if "unverified" not in item:
                 continue
             any_unverified = True
+            matched_prov = True
             lines.append(f"- [{_code(spec.name)} (rule {index + 1})](#{_anchor(index + 1)}): {_md(item)}")
+        if not matched_prov and "unverified" in spec.summary:
+            any_unverified = True
+            lines.append(f"- [{_code(spec.name)} (rule {index + 1})](#{_anchor(index + 1)}): {_md(spec.summary)}")
     if not any_unverified:
         lines.append("None.")
     lines.append("")

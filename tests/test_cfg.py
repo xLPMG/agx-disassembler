@@ -154,6 +154,83 @@ class CfgTests(unittest.TestCase):
         unv_cfg = build_cfg(decode(unverified_bin))
         self.assertEqual(unv_cfg.edge_conditions, {})
 
+    def test_edge_conditions_match_predicate_index_and_stop_on_compound_icmpsel(self) -> None:
+        # 0x00: icmp ieq p1, u14, 0x0 (10B)
+        # 0x0a: icmp ieq p0, r3, u12 (10B)  -- different predicate p0, must be skipped!
+        # 0x14: if_icmp if.not p1 (4B)
+        # 0x18: jmp_exec_none +14 -> 0x26 (10B)
+        # 0x22: stop (4B)
+        # 0x26: stop (4B)
+        stream = bytes.fromhex(
+            "2a1d2380060087020000"  # 0x00: ieq p1, u14, 0x0
+            "0a072319060007020000"  # 0x0a: ieq p0, r3, u12
+            "0f055425"              # 0x14: if.not p1
+            "0f01540e000000000000"  # 0x18: jmp_exec_none -> 0x26
+            "0e000000"              # 0x22: stop
+            "0e000000"              # 0x26: stop
+        )
+        cfg = build_cfg(
+            decode(
+                KernelBinary(
+                    arch="applegpu_g15s",
+                    text=stream,
+                    main_offset=0,
+                    symbols={"_agc.main": 0},
+                    sha256="mpred",
+                    source_path="mpred.archive",
+                )
+            )
+        )
+        # Must attach p1's condition (u14 == 0x0), not p0's (r3 == u12).
+        self.assertEqual(cfg.edge_label(0x00, 0x22), "u14 != 0x0")
+        self.assertEqual(cfg.edge_label(0x00, 0x26), "u14 == 0x0")
+
+        # Predicate-writing icmpsel overwriting p0 must prevent attaching a stale earlier icmp p0.
+        compound = bytes.fromhex(
+            "0a0d2380060087020000"  # 0x00: ieq p0, u6, 0x0
+            "1a870385820805202080"  # 0x0a: icmpsel.ult p0, r3, r2, r4l, 0x0
+            "0f055401"              # 0x14: if p0
+            "0f01540e000000000000"  # 0x18: jmp_exec_none -> 0x26
+            "0e000000"              # 0x22: stop
+            "0e000000"              # 0x26: stop
+        )
+        comp_cfg = build_cfg(
+            decode(
+                KernelBinary(
+                    arch="applegpu_g15s",
+                    text=compound,
+                    main_offset=0,
+                    symbols={"_agc.main": 0},
+                    sha256="comp",
+                    source_path="comp.archive",
+                )
+            )
+        )
+        self.assertEqual(comp_cfg.edge_conditions, {})
+
+        # Float immediate icmp now emits exact float condition label (e.g., r1 > 0.0).
+        fimm_stream = bytes.fromhex(
+            "0a83228102c2"          # 0x00: fgt p0, r1, 0.0
+            "0f055401"              # 0x06: if p0
+            "0f01540e000000000000"  # 0x0a: jmp_exec_none -> 0x18
+            "0e000000"              # 0x14: stop
+            "0e000000"              # 0x18: stop
+        )
+        fimm_cfg = build_cfg(
+            decode(
+                KernelBinary(
+                    arch="applegpu_g15s",
+                    text=fimm_stream,
+                    main_offset=0,
+                    symbols={"_agc.main": 0},
+                    sha256="fimm",
+                    source_path="fimm.archive",
+                )
+            )
+        )
+        self.assertEqual(fimm_cfg.edge_label(0x00, 0x14), "r1 > 0.0")
+        self.assertEqual(fimm_cfg.edge_label(0x00, 0x18), "!(r1 > 0.0)")
+
     def test_natural_loop_ignores_unreachable_predecessor(self) -> None:
         # Reachable loop: 0x00 -> 0x02 (header) -> 0x04 (body/tail) -> 0x02, exits to 0x08 (stop).
         # Unreachable dead block at 0x0a jumps into loop body 0x04; it must NOT join loop.blocks.

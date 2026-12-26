@@ -72,4 +72,47 @@ PROBES: Dict[str, Tuple[str, str]] = {
 }
 """,
     ),
+    "f32_pow": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float4* in [[buffer(0)]],
+                  device float2* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float4 v = in[tid];
+    out[tid] = float2(pow(v.x, v.y), pow(v.z, v.w));
+}
+""",
+    ),
+    "f32_powr": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float2* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    float2 v = in[tid];
+    out[tid] = powr(v.x, v.y);
+}
+""",
+    ),
+    "f16_pow": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const half4* in [[buffer(0)]],
+                  device half2* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    half4 v = in[tid];
+    out[tid] = half2(pow(v.x, v.y), pow(v.z, v.w));
+}
+""",
+    ),
+    "f32_tan": (
+        "probe",
+        _HEADER
+        + """kernel void probe(device const float* in [[buffer(0)]],
+                  device float* out [[buffer(1)]],
+                  uint tid [[thread_position_in_grid]]) {
+    out[tid] = tan(in[tid]);
+}
+""",
+    ),
 }

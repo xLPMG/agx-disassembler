@@ -113,6 +113,25 @@ class StatsTests(unittest.TestCase):
         self.assertAlmostEqual(scope.mix.alu_mma_to_mem or 0.0, 2.0)
         self.assertAlmostEqual(scope.mix.fp_mma_to_mem or 0.0, 1.5)
 
+    def test_float_icmp_and_icmpsel_count_under_fp_alu(self) -> None:
+        insts = (
+            _inst(0x00, 14, "device_load", "mem"),
+            _inst(0x0E, 6, "icmpsel", "alu", subop="fmin"),
+            _inst(0x14, 6, "icmpsel", "alu", subop="fmax"),
+            _inst(0x1A, 10, "icmpsel", "alu", subop="fcmpsel.flt"),
+            _inst(0x24, 6, "icmp", "alu", subop="fgt"),
+            _inst(0x2A, 6, "icmpsel", "alu", subop="umin"),
+            _inst(0x30, 10, "icmpsel", "alu", subop="icmpsel.slt"),
+            _inst(0x3A, 6, "icmp", "alu", subop="ieq"),
+            _inst(0x40, 14, "device_store", "mem"),
+            _inst(0x4E, 4, "stop", "stop"),
+        )
+        scope = count_instructions(insts, label="kernel")
+        self.assertEqual(scope.mix.fp_alu, 4)
+        self.assertEqual(scope.mix.int_alu, 3)
+        self.assertAlmostEqual(scope.mix.fp_mma_to_mem or 0.0, 2.0)
+        self.assertAlmostEqual(scope.mix.alu_mma_to_mem or 0.0, 3.5)
+
     def test_count_instructions_empty_and_no_mem_ratios(self) -> None:
         empty = count_instructions(())
         self.assertEqual(empty.decoded_instructions, 0)
